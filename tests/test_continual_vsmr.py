@@ -238,6 +238,15 @@ class TestSyntheticBaseIncrementalArchitecture(unittest.TestCase):
             self.assertEqual(checkpoint["class_prototype_memory"]["features"].shape, (3, 16, 8))
             self.assertNotIn("feature_memory", checkpoint)
 
+            restored = ContinualVSMRFSCILTrainer.__new__(ContinualVSMRFSCILTrainer)
+            restored.device = torch.device("cpu")
+            restored.model = ContinualVSMRViT(args, encoder=DummyViTEncoder())
+            restored.memory = ClassPrototypeMemory(16)
+            restored.load_checkpoint(directory + "/continual_vsmr_S1.pth")
+            self.assertEqual(restored.classes, [0, 1, 2])
+            self.assertEqual(restored.memory.class_ids, [0, 1, 2])
+            self.assertEqual(restored.reference_relation_classes, [0, 1, 2])
+
 
 if __name__ == "__main__":
     unittest.main()
