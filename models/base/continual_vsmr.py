@@ -177,7 +177,7 @@ def spherical_kmeans(features, num_clusters=16, iterations=10, seed=0, device="c
             break
 
     _, assignments, counts = assign_and_repair(centres)
-    sums = torch.zeros((num_clusters, dim), dtype=x.dtype)
+    sums = torch.zeros((num_clusters, dim), dtype=x.dtype, device=x.device)
     sums.index_add_(0, assignments, x)
     norms = sums.norm(dim=-1, keepdim=True)
     centres = torch.where(norms > 1e-8, sums / norms.clamp_min(1e-8), centres)
