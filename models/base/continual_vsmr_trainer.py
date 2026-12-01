@@ -151,8 +151,8 @@ class ContinualVSMRFSCILTrainer:
         try:
             for images, labels, indices in tqdm(loader, desc="Frozen ViT feature extraction"):
                 cls, patches = self.model.backbone(images.to(self.device, non_blocking=True))
-                cls_parts.append(cls.detach().cpu().float())
-                patch_parts.append(patches.detach().cpu().float())
+                cls_parts.append(cls.detach().cpu().half())
+                patch_parts.append(patches.detach().cpu().half())
                 label_parts.append(torch.as_tensor(labels, dtype=torch.long).cpu())
                 index_parts.append(indices.long().cpu())
         finally:
@@ -189,7 +189,7 @@ class ContinualVSMRFSCILTrainer:
         return memory
 
     def _global_prototypes_from_features(self, cls, labels, classes):
-        projected = self.model.context.global_features(cls.to(self.device))
+        projected = self.model.context.global_features(cls.to(self.device, dtype=torch.float32))
         _, prototypes = normalized_class_means(
             projected, labels.to(self.device), torch.tensor(classes, device=self.device)
         )
@@ -274,13 +274,13 @@ class ContinualVSMRFSCILTrainer:
             for start in range(0, len(labels), batch_size):
                 end = min(start + batch_size, len(labels))
                 # Each minibatch gets a fresh graph for full-data class prototypes.
-                global_features = self.model.context.global_features(cache["cls"].to(self.device))
+                global_features = self.model.context.global_features(cache["cls"].to(self.device, dtype=torch.float32))
                 _, global_prototypes = normalized_class_means(
                     global_features, labels_device, classes_device
                 )
                 classes, context_prototypes = self._context_prototypes()
-                cls = cache["cls"][start:end].to(self.device)
-                patches = cache["patches"][start:end].to(self.device)
+                cls = cache["cls"][start:end].to(self.device, dtype=torch.float32)
+                patches = cache["patches"][start:end].to(self.device, dtype=torch.float32)
                 output = self.model.forward_features(cls, patches)
                 global_scores = output["global_features"] @ global_prototypes.t()
                 context_scores = output["context_features"] @ context_prototypes.t()
@@ -308,7 +308,7 @@ class ContinualVSMRFSCILTrainer:
             })
         self.model.freeze_for_incremental()
         with torch.no_grad():
-            cls = cache["cls"].to(self.device)
+            cls = cache["cls"].to(self.device, dtype=torch.float32)
             self.global_prototypes = self._global_prototypes_from_features(cls, labels_device, expected)
             self._build_birth_and_relation_state()
         del cache
@@ -361,8 +361,8 @@ class ContinualVSMRFSCILTrainer:
         w_rel = float(getattr(self.args, "continual_history_relation_weight", 0.1))
         all_classes = old_classes + expected
         labels_device = cache["labels"].to(self.device)
-        cls_device = cache["cls"].to(self.device)
-        patches_device = cache["patches"].to(self.device)
+        cls_device = cache["cls"].to(self.device, dtype=torch.float32)
+        patches_device = cache["patches"].to(self.device, dtype=torch.float32)
         targets = torch.tensor([all_classes.index(int(y)) for y in labels_device.tolist()],
                                device=self.device, dtype=torch.long)
         for epoch in range(int(self.args.epochs_new)):
