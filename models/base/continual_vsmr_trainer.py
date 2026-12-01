@@ -57,6 +57,7 @@ class ContinualVSMRFSCILTrainer:
             raise ValueError("The frozen VSMR V1.0 architecture uses exactly 16 tokens/class.")
         self.kmeans_iterations = int(getattr(args, "continual_kmeans_iterations", 10))
         self.logit_scale = float(getattr(args, "vsmr_logit_scale", 16.0))
+        self._validate_config()
         self.model = ContinualVSMRViT(self.args).to(self.device)
         self.memory = ClassPrototypeMemory(self.num_tokens)
         self.global_prototypes = {}
@@ -90,6 +91,52 @@ class ContinualVSMRFSCILTrainer:
         self._write_json(os.path.join(self.save_dir, "config.json"),
                          {k: v for k, v in vars(self.args).items() if k in active})
         print("[ContinualVSMR] output={}".format(self.save_dir))
+
+    def _validate_config(self):
+        positive = {
+            "epochs_base": int(self.args.epochs_base),
+            "epochs_new": int(self.args.epochs_new),
+            "continual_feature_batch_size": int(getattr(
+                self.args, "continual_feature_batch_size", 128
+            )),
+            "continual_eval_batch_size": int(getattr(
+                self.args, "continual_eval_batch_size", 128
+            )),
+            "continual_kmeans_iterations": self.kmeans_iterations,
+        }
+        invalid = {key: value for key, value in positive.items() if value < 1}
+        if invalid:
+            raise ValueError("VSMR counts/epochs/batch sizes must be positive: {}".format(invalid))
+        if not np.isfinite(self.logit_scale) or self.logit_scale <= 0:
+            raise ValueError("vsmr_logit_scale must be finite and positive.")
+        nonnegative = {
+            "continual_history_position_weight": float(getattr(
+                self.args, "continual_history_position_weight", 0.1
+            )),
+            "continual_history_relation_weight": float(getattr(
+                self.args, "continual_history_relation_weight", 0.1
+            )),
+            "continual_prompt_weight_decay": float(getattr(
+                self.args, "continual_prompt_weight_decay", 1e-4
+            )),
+            "vsmr_weight_decay": float(getattr(self.args, "vsmr_weight_decay", 1e-4)),
+        }
+        invalid = {
+            key: value for key, value in nonnegative.items()
+            if not np.isfinite(value) or value < 0
+        }
+        if invalid:
+            raise ValueError("VSMR loss weights/weight decay must be finite and non-negative: {}".format(invalid))
+        positive_rates = {
+            "continual_prompt_lr": float(getattr(self.args, "continual_prompt_lr", 1e-4)),
+            "vsmr_lr": float(getattr(self.args, "vsmr_lr", 2e-4)),
+        }
+        invalid = {
+            key: value for key, value in positive_rates.items()
+            if not np.isfinite(value) or value <= 0
+        }
+        if invalid:
+            raise ValueError("VSMR learning rates must be finite and positive: {}".format(invalid))
 
     @staticmethod
     def _seed_everything(seed):
