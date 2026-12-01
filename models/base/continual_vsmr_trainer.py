@@ -334,6 +334,8 @@ class ContinualVSMRFSCILTrainer:
         old_context_classes, old_context_prototypes = self._context_prototypes()
         if [int(c) for c in old_context_classes.tolist()] != old_classes:
             raise RuntimeError("Historical class order differs from the prototype bank.")
+        if self.reference_relation_classes != old_classes:
+            raise RuntimeError("Session relation reference does not cover exactly the historical classes.")
         old_reference_relations = self.reference_relations.to(self.device)
         old_birth = torch.stack([
             self.birth_prototypes[c] for c in old_classes
@@ -446,6 +448,10 @@ class ContinualVSMRFSCILTrainer:
         labels = torch.cat(labels_all)
         predictions = torch.cat(predictions)
         seen = int(self.args.base_class) + session * int(self.args.way)
+        # FSCIL S_t evaluation is restricted to test examples from classes seen by S_t.
+        selected = labels < seen
+        labels = labels[selected]
+        predictions = predictions[selected]
         metrics = evaluate_session_predictions(
             labels, predictions, int(self.args.base_class), seen, session, int(self.args.way)
         )
