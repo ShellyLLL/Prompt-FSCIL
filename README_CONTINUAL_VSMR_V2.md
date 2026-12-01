@@ -1,7 +1,7 @@
 # Continual VSMR-Prompt V1.0
 
 This document specifies the only supported architecture for
-\`--method continual_vsmr\` on \`feature/continual-vsmr-peft\`.
+`--method continual_vsmr` on `feature/continual-vsmr-peft`.
 
 ## Architecture
 
@@ -26,18 +26,18 @@ This document specifies the only supported architecture for
 For Prompt \(P\), query \(Q=W_qP\), image Patch tokens \(X\), and class memory
 tokens \(R_c\):
 
-\`A(X)=softmax(Q(W_kX)^T/(sqrt(768) tau))\`
+`A(X)=softmax(Q(W_kX)^T/(sqrt(768) tau))`
 
-\`z_c(X)=normalize(A(X) W_vX)\`
+`z_c(X)=normalize(A(X) W_vX)`
 
 For class tokens, the same mapping adds the log empirical cluster weights to
 the attention logits:
 
-\`A(R_c,omega_c)=softmax(Q(W_kR_c)^T/(sqrt(768) tau)+log(omega_c))\`
+`A(R_c,omega_c)=softmax(Q(W_kR_c)^T/(sqrt(768) tau)+log(omega_c))`
 
-The resulting class Context prototype is \`mu_c(P)=normalize(A V_c)\`.
+The resulting class Context prototype is `mu_c(P)=normalize(A V_c)`.
 The Global and Context cosine scores are fused using the Base-learned
-\`alpha=sigmoid(a)\`.
+`alpha=sigmoid(a)`.
 
 ## Base training
 
@@ -68,11 +68,11 @@ For each real FSCIL Session:
 5. Classify current support queries against every seen class.
 6. Optimize:
 
-\`L_inc = L_cls + lambda_pos L_pos + lambda_rel L_rel\`
+`L_inc = L_cls + lambda_pos L_pos + lambda_rel L_rel`
 
-- \`L_pos\`: mean cosine distance between current historical class Context
+- `L_pos`: mean cosine distance between current historical class Context
   prototypes and their immutable Birth prototypes.
-- \`L_rel\`: MSE between upper-triangular pairwise cosine relations of current
+- `L_rel`: MSE between upper-triangular pairwise cosine relations of current
   historical prototypes and the relation matrix captured at the previous
   Session boundary.
 
@@ -99,24 +99,24 @@ in persistent checkpoints.
 
 | Option | Default | Meaning |
 |---|---:|---|
-| \`continual_num_prototype_tokens\` | 16 | Fixed class-memory token count |
-| \`continual_kmeans_iterations\` | 10 | Spherical K-means iterations |
-| \`continual_prompt_lr\` | 1e-4 | Incremental shared-Prompt learning rate |
-| \`continual_prompt_weight_decay\` | 1e-4 | Incremental Prompt weight decay |
-| \`continual_history_position_weight\` | 0.1 | Birth-prototype position constraint |
-| \`continual_history_relation_weight\` | 0.1 | Session-level relation constraint |
-| \`continual_global_init\` | 0.5 | Initial Global score fusion coefficient |
-| \`continual_feature_batch_size\` | 128 | Frozen-feature extraction / Base query batch |
-| \`continual_eval_batch_size\` | 128 | Evaluation batch size |
+| `continual_num_prototype_tokens` | 16 | Fixed class-memory token count |
+| `continual_kmeans_iterations` | 10 | Spherical K-means iterations |
+| `continual_prompt_lr` | 1e-4 | Incremental shared-Prompt learning rate |
+| `continual_prompt_weight_decay` | 1e-4 | Incremental Prompt weight decay |
+| `continual_history_position_weight` | 0.1 | Birth-prototype position constraint |
+| `continual_history_relation_weight` | 0.1 | Session-level relation constraint |
+| `continual_global_init` | 0.5 | Initial Global score fusion coefficient |
+| `continual_feature_batch_size` | 128 | Frozen-feature extraction / Base query batch |
+| `continual_eval_batch_size` | 128 | Evaluation batch size |
 
 ## Architecture checks (before any real dataset acceptance)
 
 Run:
 
-\`\`\`bash
+```bash
 python -m py_compile train.py models/base/continual_vsmr.py models/base/continual_vsmr_model.py models/base/continual_vsmr_trainer.py
 python -m unittest discover -s tests -p 'test_*vsmr*.py' -v
-\`\`\`
+```
 
 These checks must cover deterministic clustering, class-memory persistence,
 shared image/class mapping, loss gradients, exact incremental trainable
