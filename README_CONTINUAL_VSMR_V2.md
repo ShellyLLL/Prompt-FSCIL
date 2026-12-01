@@ -1,129 +1,127 @@
-# Continual VSMR-Prompt V2.0
+# Continual VSMR-Prompt V1.0
 
-This document describes the `--method continual_vsmr` implementation on
-`feature/continual-vsmr-peft`. It is separate from the legacy `--method vsmr`
-implementation and does not change its OT-based method.
+This document specifies the only supported architecture for
+\`--method continual_vsmr\` on \`feature/continual-vsmr-peft\`.
 
 ## Architecture
 
-- Frozen pretrained ImageNet-21K ViT-B/16.
+- Frozen ImageNet-21K pretrained ViT-B/16 (768 dimensions, 196 Patch tokens).
 - One shared external visual Prompt.
-- Base-trained Q/K/V projections for Prompt-guided Patch context aggregation.
-- A frozen CLS global projection and a learned convex Global/Local fusion weight.
-- Normalized mean prototypes for both global and local representations.
-- Incremental Prompt-only updates with two immutable historical anchors:
-  sample-level Birth Reference and class-level Birth Prototype.
-- Exactly five stored frozen-feature samples per seen class (Base exemplars and
-  all K-shot incremental supports). This is a feature-replay protocol, not a
-  no-replay protocol.
+- Shared Q/K/V projections map image Patch tokens and class-memory tokens
+  through exactly the same attention operation.
+- Global branch: learned CLS projection and one normalized mean prototype
+  per class.
+- Context branch: exactly 16 Spherical K-means centres and normalized
+  empirical cluster weights per class.
+- Global-Context cosine-score fusion with one Base-trained scalar coefficient.
+- Incremental optimization updates only the shared Prompt.
+- Historical constraints: immutable class-introduction Context prototypes
+  (position preservation) and Session-level pairwise cosine-relation
+  preservation.
+- Persistent memory contains class-level aggregate tokens only. No historical
+  individual image features are replayed or retained.
 
-The incremental optimizer updates only `context.shared_prompt`. The ViT,
-Q/K/V, global projection, and fusion coefficient remain frozen.
+## Mapping and classifier
 
-## Objectives
+For Prompt \(P\), query \(Q=W_qP\), image Patch tokens \(X\), and class memory
+tokens \(R_c\):
 
-Base training uses balanced batches and exact leave-one-out (LOO) cosine
-prototypes for each query:
+\`A(X)=softmax(Q(W_kX)^T/(sqrt(768) tau))\`
 
-`L_base = w_g L_global + w_l L_local + w_j L_joint`
+\`z_c(X)=normalize(A(X) W_vX)\`
 
-Incremental training compares each new support sample with every seen class,
-using LOO for its own class. The objective is:
+For class tokens, the same mapping adds the log empirical cluster weights to
+the attention logits:
 
-`L_inc = L_new + w_rep L_rep + w_proto L_proto`
+\`A(R_c,omega_c)=softmax(Q(W_kR_c)^T/(sqrt(768) tau)+log(omega_c))\`
 
-- `L_rep`: mean cosine drift of historical memory samples from their fixed
-  class-introduction representations.
-- `L_proto`: mean cosine drift of historical class local prototypes from
-  their fixed class-introduction prototypes.
+The resulting class Context prototype is \`mu_c(P)=normalize(A V_c)\`.
+The Global and Context cosine scores are fused using the Base-learned
+\`alpha=sigmoid(a)\`.
 
-At the end of each session, all seen-class local prototypes are rebuilt in
-the current Prompt representation space. Historical Birth References are
-never overwritten; only newly admitted samples/classes receive references.
+## Base training
 
-## Runtime and memory design
+1. Extract frozen ViT CLS and Patch features for every Base training image.
+2. For each Base class, run deterministic Spherical K-means over all its
+   normalized Patch features to obtain exactly 16 centres and empirical
+   cluster weights.
+3. Train the shared Prompt, Q/K/V, Global projection, and fusion coefficient.
+4. For every query minibatch, compare query features against the complete
+   Base class prototype bank and optimize the fused cross-entropy objective.
+5. Freeze ViT, Q/K/V, Global projection, and fusion coefficient. Only the
+   shared Prompt remains trainable.
 
-The training path is deliberately feature-cached:
+The same training images may contribute to prototype construction and
+classification supervision. No LOO, dual-view, Support/Query split, or
+pseudo-incremental training is used.
 
-1. Extract Base train CLS/Patch features once with deterministic ViT-consistent
-   preprocessing. Cache them on CPU in FP16.
-2. Train Prompt/Q/K/V/global projection/fusion on cached features. No ViT
-   forward is repeated across Base epochs.
-3. After Base, retain five examples per Base class and cache their CLS plus
-   projected Patch K/V in CPU FP16.
-4. For each incremental session, run ViT only on the new K-shot supports.
-   Store their CLS and projected K/V in the same CPU FP16 memory.
-5. Each Prompt update recomputes context from cached K/V, in chunks controlled
-   by `--continual_feature_batch_size`. It never reruns the ViT.
-6. Build the complete held-out test feature cache once after Base. All S0..ST
-   evaluations reuse cached CLS/K/V and only recompute current Prompt context
-   and prototype scores.
+## Incremental training
 
-The complete CUB test cache is stored in CPU FP16. Approximate storage for
-5794 images is about 3.5 GB for projected K and V, plus CLS. Ensure the host
-has sufficient RAM. Reduce `--continual_feature_batch_size` if GPU memory is
-limited; it does not change the mathematical objective.
+For each real FSCIL Session:
 
-## CUB-200 run
+1. Extract only the current K-shot support images.
+2. Build one 16-token weighted class memory and one Global prototype for
+   each newly introduced class.
+3. Append those class-level records; do not retain historical image features.
+4. Initialize Prompt from the previous Session and freeze every parameter
+   except the shared Prompt.
+5. Classify current support queries against every seen class.
+6. Optimize:
 
-```bash
-export FSCIL_DATA_ROOT=/data/lx/fscil/data
-export FSCIL_INDEX_LIST_ROOT="$FSCIL_DATA_ROOT/index_list"
+\`L_inc = L_cls + lambda_pos L_pos + lambda_rel L_rel\`
 
-python run_script/vsmr_cub200.py
-```
+- \`L_pos\`: mean cosine distance between current historical class Context
+  prototypes and their immutable Birth prototypes.
+- \`L_rel\`: MSE between upper-triangular pairwise cosine relations of current
+  historical prototypes and the relation matrix captured at the previous
+  Session boundary.
 
-Equivalent direct launch:
+At Session completion, save Birth prototypes for newly admitted classes and
+refresh the relation matrix over all classes now seen. Historical Birth
+prototypes are never overwritten.
 
-```bash
-python train.py --method continual_vsmr -project base -dataset cub200 -vit \
-  -dataroot "$FSCIL_DATA_ROOT" --index_list_root "$FSCIL_INDEX_LIST_ROOT" \
-  -gpu 0 -seed 1 -epochs_base 50 -epochs_new 10 -num_workers 4 \
-  -test_batch_size 64 --continual_base_memory_per_class 5 \
-  --continual_feature_batch_size 128 --continual_eval_batch_size 128
-```
+## Inference
 
-## Main options
+The ViT and all learned parameters are frozen. Each test image is mapped by
+the same Global and Context branches. It is classified against the Global
+prototype bank and the current-Prompt Context prototypes of all seen classes.
+No test sample participates in memory construction or optimization.
+
+## Memory and compute
+
+Persistent class memory per class is 16 x 768 FP16 centre values plus 16 FP16
+weights. Global, Birth, and relation references are also stored at class level.
+Base feature caches and current-Session support caches are temporary CPU
+tensors and are released after the corresponding stage; they are not included
+in persistent checkpoints.
+
+## Configuration
 
 | Option | Default | Meaning |
 |---|---:|---|
-| `continual_base_memory_per_class` | 5 | Fixed Base memory budget; V2 requires exactly 5 |
-| `continual_prompt_lr` | 1e-4 | Incremental Prompt learning rate |
-| `continual_history_rep_weight` | 0.1 | Historical sample representation consistency |
-| `continual_history_proto_weight` | 0.1 | Historical class prototype consistency |
-| `continual_global_init` | 0.5 | Initial Base fusion weight |
-| `continual_global_loss_weight` | 1.0 | Base global classification loss |
-| `continual_local_loss_weight` | 1.0 | Base local classification loss |
-| `continual_joint_loss_weight` | 1.0 | Base fused classification loss |
-| `continual_classes_per_batch` | 16 | Base balanced classes per batch |
-| `continual_samples_per_class` | 4 | Base balanced samples per class |
-| `continual_feature_batch_size` | 128 | Cached feature chunk size |
-| `continual_eval_batch_size` | 128 | Cached evaluation chunk size |
+| \`continual_num_prototype_tokens\` | 16 | Fixed class-memory token count |
+| \`continual_kmeans_iterations\` | 10 | Spherical K-means iterations |
+| \`continual_prompt_lr\` | 1e-4 | Incremental shared-Prompt learning rate |
+| \`continual_prompt_weight_decay\` | 1e-4 | Incremental Prompt weight decay |
+| \`continual_history_position_weight\` | 0.1 | Birth-prototype position constraint |
+| \`continual_history_relation_weight\` | 0.1 | Session-level relation constraint |
+| \`continual_global_init\` | 0.5 | Initial Global score fusion coefficient |
+| \`continual_feature_batch_size\` | 128 | Frozen-feature extraction / Base query batch |
+| \`continual_eval_batch_size\` | 128 | Evaluation batch size |
 
-## Outputs and acceptance
+## Architecture checks (before any real dataset acceptance)
 
-Each run writes config, per-epoch JSONL logs, per-session confusion matrices,
-session metrics, summary, and Base/per-session/final checkpoints under
-`checkpoint/<out>/<dataset>/ContinualVSMR_V2/<timestamp>_seed<seed>/`.
+Run:
 
-The summary reports:
-- AA: arithmetic mean of all-seen-class macro Top-1 accuracy over S0..ST.
-- PD: S0 all-seen-class macro accuracy minus ST all-seen-class macro accuracy.
-- Base-class accuracy drop as a separate diagnostic.
-- Feature extraction, Base training, incremental session, and total runtime.
-
-Before a real-data run, execute:
-
-```bash
+\`\`\`bash
 python -m py_compile train.py models/base/continual_vsmr.py models/base/continual_vsmr_model.py models/base/continual_vsmr_trainer.py
 python -m unittest discover -s tests -p 'test_*vsmr*.py' -v
-```
+\`\`\`
 
-A successful synthetic test is an architecture check, not evidence of AA/PD
-improvement. CUB-200 S0-S10 is the next real-data acceptance stage.
+These checks must cover deterministic clustering, class-memory persistence,
+shared image/class mapping, loss gradients, exact incremental trainable
+parameter scope, synthetic Base-to-Incremental transition, relation-reference
+refresh, and checkpoint round-trip.
 
-
-Base and final checkpoints are self-contained and include the FP16 feature memory.
-Intermediate per-session checkpoints intentionally omit the unchanged K/V replay
-memory to avoid repeatedly writing hundreds of MB; they retain model parameters,
-current prototypes, immutable anchors, session metrics, and timing records.
+**Do not run CUB-200 or any other real dataset until every architecture check
+passes and the implementation has been reviewed against this specification.**
