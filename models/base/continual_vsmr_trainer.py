@@ -224,6 +224,19 @@ class ContinualVSMRFSCILTrainer:
 
     def _save_checkpoint(self, filename, stage):
         context_classes, context_prototypes = self._context_prototypes()
+        class_order = [int(value) for value in context_classes.tolist()]
+        if class_order != self.classes:
+            raise RuntimeError("Cannot checkpoint inconsistent class-memory order.")
+        if self.reference_relation_classes != self.classes:
+            raise RuntimeError("Cannot checkpoint a stale Session relation reference.")
+        if set(self.global_prototypes) != set(self.classes):
+            raise RuntimeError("Cannot checkpoint an incomplete Global prototype bank.")
+        if set(self.birth_prototypes) != set(self.classes):
+            raise RuntimeError("Cannot checkpoint incomplete immutable Birth prototypes.")
+        if self.reference_relations is None or self.reference_relations.shape != (
+            len(self.classes), len(self.classes)
+        ):
+            raise RuntimeError("Cannot checkpoint an invalid Session relation matrix.")
         state = {
             "architecture": "ContinualVSMR-Prompt-V1.0",
             "stage": int(stage),
@@ -498,8 +511,34 @@ class ContinualVSMRFSCILTrainer:
             raise RuntimeError("Checkpoint class memory and class list disagree.")
         if self.reference_relation_classes != self.classes:
             raise RuntimeError("Checkpoint relation matrix does not cover all seen classes.")
-        if self.reference_relations.shape != (len(self.classes), len(self.classes)):
+        if self.reference_relations is None or self.reference_relations.shape != (
+            len(self.classes), len(self.classes)
+        ):
             raise RuntimeError("Checkpoint relation matrix has an invalid shape.")
+        if set(self.global_prototypes) != set(self.classes):
+            raise RuntimeError("Checkpoint Global prototype bank is incomplete.")
+        if set(self.birth_prototypes) != set(self.classes):
+            raise RuntimeError("Checkpoint Birth prototype bank is incomplete.")
+        saved_context_classes = [
+            int(value) for value in state["context_classes"].tolist()
+        ]
+        if saved_context_classes != self.classes:
+            raise RuntimeError("Checkpoint Context prototype class order is invalid.")
+        with torch.no_grad():
+            _, recomputed_context = self._context_prototypes()
+            saved_context = state["context_prototypes"].to(
+                device=self.device, dtype=recomputed_context.dtype
+            )
+            if saved_context.shape != recomputed_context.shape or not torch.allclose(
+                saved_context, recomputed_context, atol=2e-3, rtol=2e-3
+            ):
+                raise RuntimeError("Checkpoint Context prototypes disagree with memory and Prompt.")
+            recomputed_relations = pairwise_cosine_matrix(recomputed_context).cpu()
+            if not torch.allclose(
+                self.reference_relations.float(), recomputed_relations.float(),
+                atol=2e-3, rtol=2e-3
+            ):
+                raise RuntimeError("Checkpoint Session relation matrix is inconsistent.")
         return stage
 
     def _write_final_report(self, elapsed):
