@@ -198,16 +198,9 @@ class ContinualVSMRFSCILTrainer:
     def _context_prototypes(self, memory=None):
         memory = memory or self.memory
         tokens, weights, classes = memory.tensors(self.device)
-        batch, count, dim = tokens.shape
-        flat_tokens = tokens.reshape(batch * count, 1, dim)
-        # The same shared Prompt/Q/K/V map each class memory token set.
-        prototypes = []
-        for index in range(batch):
-            feature, _ = self.model.context.project_and_aggregate(
-                tokens[index:index + 1], weights[index:index + 1]
-            )
-            prototypes.append(feature.squeeze(0))
-        return classes, torch.stack(prototypes)
+        # Batched mapping keeps exactly the same Q/K/V and Prompt for every class.
+        prototypes, _ = self.model.context.project_and_aggregate(tokens, weights)
+        return classes, prototypes
 
     def _global_bank(self, classes):
         return torch.stack([self.global_prototypes[int(c)] for c in classes]).to(self.device)
