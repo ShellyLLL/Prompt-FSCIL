@@ -140,7 +140,7 @@ def spherical_kmeans(features, num_clusters=16, iterations=10, seed=0, device="c
         index = int(torch.argmin(candidate_scores))
         selected.append(index)
         nearest_similarity = torch.maximum(nearest_similarity, x @ x[index])
-    centres = x[torch.tensor(selected, dtype=torch.long)].clone()
+    centres = x[torch.tensor(selected, dtype=torch.long, device=x.device)].clone()
 
     def assign_and_repair(current_centres):
         similarities = x @ current_centres.t()
@@ -163,7 +163,7 @@ def spherical_kmeans(features, num_clusters=16, iterations=10, seed=0, device="c
 
     for _ in range(iterations):
         _, assignments, counts = assign_and_repair(centres)
-        sums = torch.zeros((num_clusters, dim), dtype=x.dtype)
+        sums = torch.zeros((num_clusters, dim), dtype=x.dtype, device=x.device)
         sums.index_add_(0, assignments, x)
         norms = sums.norm(dim=-1, keepdim=True)
         updated = torch.where(
