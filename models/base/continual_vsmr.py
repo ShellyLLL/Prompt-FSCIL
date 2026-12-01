@@ -136,7 +136,7 @@ def spherical_kmeans(features, num_clusters=16, iterations=10, seed=0, device="c
     nearest_similarity = x @ x[selected[0]]
     while len(selected) < num_clusters:
         candidate_scores = nearest_similarity.clone()
-        candidate_scores[selected] = float("inf")
+        candidate_scores[torch.tensor(selected, dtype=torch.long, device=x.device)] = float("inf")
         index = int(torch.argmin(candidate_scores))
         selected.append(index)
         nearest_similarity = torch.maximum(nearest_similarity, x @ x[index])
