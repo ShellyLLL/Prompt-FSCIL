@@ -263,15 +263,20 @@ class ContinualVSMRFSCILTrainer:
         for epoch in range(epochs):
             self.model.train()
             optimizer.zero_grad(set_to_none=True)
+            # Construct the complete class bank once per epoch. Reuse its graph
+            # across query minibatches and release it on the final backward.
+            global_features = self.model.context.global_features(
+                cache["cls"].to(self.device, dtype=torch.float32)
+            )
+            _, global_prototypes = normalized_class_means(
+                global_features, labels_device, classes_device
+            )
+            classes, context_prototypes = self._context_prototypes()
+            if [int(c) for c in classes.tolist()] != expected:
+                raise RuntimeError("Base class prototype order is invalid.")
             totals, count = 0.0, 0
             for start in range(0, len(labels), batch_size):
                 end = min(start + batch_size, len(labels))
-                # Each minibatch gets a fresh graph for full-data class prototypes.
-                global_features = self.model.context.global_features(cache["cls"].to(self.device, dtype=torch.float32))
-                _, global_prototypes = normalized_class_means(
-                    global_features, labels_device, classes_device
-                )
-                classes, context_prototypes = self._context_prototypes()
                 cls = cache["cls"][start:end].to(self.device, dtype=torch.float32)
                 patches = cache["patches"][start:end].to(self.device, dtype=torch.float32)
                 output = self.model.forward_features(cls, patches)
@@ -283,8 +288,10 @@ class ContinualVSMRFSCILTrainer:
                 loss = F.cross_entropy(scores, labels_device[start:end])
                 if not torch.isfinite(loss):
                     raise FloatingPointError("Non-finite Base classification loss.")
-                # One full-data objective: accumulate the mean batch loss.
-                (loss * ((end - start) / len(labels))).backward()
+                # Exact sample-mean objective over all Base queries.
+                (loss * ((end - start) / len(labels))).backward(
+                    retain_graph=end < len(labels)
+                )
                 totals += float(loss.detach()) * (end - start)
                 count += end - start
             for name, parameter in self.model.named_parameters():
