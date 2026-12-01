@@ -270,14 +270,15 @@ class ContinualVSMRFSCILTrainer:
         for epoch in range(epochs):
             self.model.train()
             optimizer.zero_grad(set_to_none=True)
-            global_features = self.model.context.global_features(cache["cls"].to(self.device))
-            _, global_prototypes = normalized_class_means(
-                global_features, labels_device, classes_device
-            )
-            classes, context_prototypes = self._context_prototypes()
             totals, count = 0.0, 0
             for start in range(0, len(labels), batch_size):
                 end = min(start + batch_size, len(labels))
+                # Each minibatch gets a fresh graph for full-data class prototypes.
+                global_features = self.model.context.global_features(cache["cls"].to(self.device))
+                _, global_prototypes = normalized_class_means(
+                    global_features, labels_device, classes_device
+                )
+                classes, context_prototypes = self._context_prototypes()
                 cls = cache["cls"][start:end].to(self.device)
                 patches = cache["patches"][start:end].to(self.device)
                 output = self.model.forward_features(cls, patches)
@@ -405,10 +406,8 @@ class ContinualVSMRFSCILTrainer:
             for row, class_id in enumerate(expected, start=len(old_classes)):
                 self.birth_prototypes[class_id] = prototypes[row].detach().cpu().clone()
             self.classes = all_classes
-            self.reference_relation_classes = list(old_classes)
-            self.reference_relations = pairwise_cosine_matrix(
-                prototypes[:len(old_classes)]
-            ).detach().cpu()
+            self.reference_relation_classes = list(all_classes)
+            self.reference_relations = pairwise_cosine_matrix(prototypes).detach().cpu()
         del cache
         self._save_checkpoint("continual_vsmr_S{}.pth".format(session), session)
         self.timings["incremental_training_seconds"] = (
