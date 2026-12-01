@@ -106,7 +106,7 @@ class ClassPrototypeMemory:
         return len(self._class_ids)
 
 
-def spherical_kmeans(features, num_clusters=16, iterations=10, seed=0):
+def spherical_kmeans(features, num_clusters=16, iterations=10, seed=0, device="cpu"):
     """Deterministic spherical K-means with non-empty cluster repair.
 
     Args:
@@ -118,7 +118,7 @@ def spherical_kmeans(features, num_clusters=16, iterations=10, seed=0):
     Returns:
         centres [M,D] and positive empirical cluster weights [M], both on CPU.
     """
-    features = torch.as_tensor(features).detach().to(device="cpu", dtype=torch.float32)
+    features = torch.as_tensor(features).detach().to(device=device, dtype=torch.float32)
     if features.ndim != 2 or features.shape[0] == 0 or features.shape[1] == 0:
         raise ValueError("Spherical K-means expects a non-empty [N,D] tensor.")
     if not torch.isfinite(features).all():
@@ -185,7 +185,7 @@ def spherical_kmeans(features, num_clusters=16, iterations=10, seed=0):
     if torch.any(counts == 0):
         raise RuntimeError("Spherical K-means failed to produce non-empty clusters.")
     weights = counts.to(torch.float32) / float(n)
-    return centres.contiguous(), weights.contiguous()
+    return centres.detach().cpu().contiguous(), weights.detach().cpu().contiguous()
 
 
 def normalized_class_means(features, labels, classes=None):
