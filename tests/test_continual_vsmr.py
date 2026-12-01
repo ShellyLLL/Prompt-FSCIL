@@ -12,6 +12,7 @@ from models.base.continual_vsmr import (
 from models.base.continual_vsmr_model import (
     ContinualVSMRViT, PromptGuidedVisualContext,
 )
+from models.base.continual_vsmr_trainer import ContinualVSMRFSCILTrainer
 
 
 class DummyPatchEmbed(nn.Module):
@@ -152,6 +153,90 @@ class TestVSMRMappingAndLosses(unittest.TestCase):
         for name, parameter in model.named_parameters():
             if name != "context.shared_prompt":
                 self.assertIsNone(parameter.grad, name)
+
+
+class SyntheticFeatureDataset:
+    def __init__(self, labels, seed):
+        self.targets = list(labels)
+        generator = torch.Generator().manual_seed(seed)
+        count = len(labels)
+        self.cache = {
+            "cls": torch.randn(count, 8, generator=generator),
+            "patches": torch.randn(count, 4, 8, generator=generator),
+            "labels": torch.tensor(labels, dtype=torch.long),
+        }
+
+
+class TestSyntheticBaseIncrementalArchitecture(unittest.TestCase):
+    def test_class_memory_base_to_incremental_without_sample_replay(self):
+        torch.manual_seed(11)
+        args = SimpleNamespace(
+            scratch=False, vsmr_prompt_temperature=1.0, continual_global_init=0.5,
+            base_class=2, way=1, shot=4, epochs_base=1, epochs_new=1,
+            continual_num_prototype_tokens=16, continual_kmeans_iterations=3,
+            continual_feature_batch_size=4, continual_prompt_lr=1e-3,
+            continual_prompt_weight_decay=0.0, vsmr_lr=1e-3,
+            vsmr_weight_decay=0.0, continual_history_position_weight=0.1,
+            continual_history_relation_weight=0.1, vsmr_logit_scale=4.0,
+        )
+        trainer = ContinualVSMRFSCILTrainer.__new__(ContinualVSMRFSCILTrainer)
+        trainer.args = args
+        trainer.device = torch.device("cpu")
+        trainer.seed = 11
+        trainer.num_tokens = 16
+        trainer.kmeans_iterations = 3
+        trainer.logit_scale = 4.0
+        trainer.model = ContinualVSMRViT(args, encoder=DummyViTEncoder())
+        trainer.memory = ClassPrototypeMemory(16)
+        trainer.global_prototypes = {}
+        trainer.birth_prototypes = {}
+        trainer.reference_relations = None
+        trainer.reference_relation_classes = []
+        trainer.classes = []
+        trainer.session_records = []
+        trainer.confusion_matrices = {}
+        trainer.timings = {}
+        trainer.save_dir = None
+        trainer._log = lambda record: None
+        trainer._extract = lambda dataset, batch_size=None: dataset.cache
+
+        import tempfile
+        with tempfile.TemporaryDirectory() as directory:
+            trainer.save_dir = directory
+            base = SyntheticFeatureDataset([0] * 4 + [1] * 4, seed=12)
+            trainer._train_base(base)
+            self.assertEqual(trainer.classes, [0, 1])
+            self.assertEqual(len(trainer.memory), 2)
+            memory_features, memory_weights, memory_classes = trainer.memory.tensors("cpu")
+            self.assertEqual(memory_features.shape, (2, 16, 8))
+            self.assertEqual(memory_weights.shape, (2, 16))
+            self.assertEqual(memory_classes.tolist(), [0, 1])
+            self.assertEqual(set(trainer.birth_prototypes), {0, 1})
+            self.assertEqual(trainer.reference_relation_classes, [0, 1])
+            self.assertFalse(hasattr(trainer, "sample_birth"))
+            self.assertFalse(hasattr(trainer, "feature_memory"))
+
+            old_birth = {k: v.clone() for k, v in trainer.birth_prototypes.items()}
+            support = SyntheticFeatureDataset([2] * 4, seed=13)
+            trainer._incremental_session(support, 1)
+            self.assertEqual(trainer.classes, [0, 1, 2])
+            self.assertEqual(len(trainer.memory), 3)
+            self.assertEqual(trainer.reference_relation_classes, [0, 1, 2])
+            self.assertEqual(set(trainer.birth_prototypes), {0, 1, 2})
+            for class_id in [0, 1]:
+                self.assertTrue(torch.equal(trainer.birth_prototypes[class_id], old_birth[class_id]))
+            trainable = [
+                name for name, parameter in trainer.model.named_parameters()
+                if parameter.requires_grad
+            ]
+            self.assertEqual(trainable, ["context.shared_prompt"])
+            checkpoint = torch.load(
+                directory + "/continual_vsmr_S1.pth",
+                map_location="cpu", weights_only=False,
+            )
+            self.assertEqual(checkpoint["architecture"], "ContinualVSMR-Prompt-V1.0")
+            self.assertEqual(checkpoint["class_prototype_memory"]["features"].shape, (3, 16, 8))
+            self.assertNotIn("feature_memory", checkpoint)
 
 
 if __name__ == "__main__":
