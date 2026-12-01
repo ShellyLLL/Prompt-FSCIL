@@ -160,8 +160,8 @@ class ContinualVSMRFSCILTrainer:
         if not cls_parts:
             raise RuntimeError("Cannot extract features from an empty dataset.")
         size = len(dataset)
-        cls = torch.empty((size, cls_parts[0].shape[-1]), dtype=torch.float32)
-        patches = torch.empty((size,) + tuple(patch_parts[0].shape[1:]), dtype=torch.float32)
+        cls = torch.empty((size, cls_parts[0].shape[-1]), dtype=torch.float16)
+        patches = torch.empty((size,) + tuple(patch_parts[0].shape[1:]), dtype=torch.float16)
         labels = torch.empty(size, dtype=torch.long)
         indices = torch.cat(index_parts)
         cls[indices] = torch.cat(cls_parts)
