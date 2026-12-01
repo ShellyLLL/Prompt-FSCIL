@@ -43,7 +43,6 @@ def get_command_line_parser():
     parser.add_argument('--vsmr_alignment_weight', type=float, default=0.2)
     parser.add_argument('--vsmr_cisa_weight', type=float, default=0.1)
     parser.add_argument('--vsmr_overlap_weight', type=float, default=0.01)
-    parser.add_argument('--vsmr_logit_scale', type=float, default=16.0)
     parser.add_argument('--vsmr_global_weight', type=float, default=0.5)
     parser.add_argument('--vsmr_local_weight_eval', type=float, default=0.5)
     parser.add_argument('--vsmr_transfer_top_r', type=int, default=5)
