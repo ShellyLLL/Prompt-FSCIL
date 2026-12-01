@@ -466,6 +466,42 @@ class ContinualVSMRFSCILTrainer:
         )
         return metrics
 
+    def load_checkpoint(self, checkpoint_path):
+        """Restore a self-contained VSMR V1.0 Session checkpoint."""
+        state = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
+        if state.get("architecture") != "ContinualVSMR-Prompt-V1.0":
+            raise RuntimeError("Checkpoint architecture is not Continual VSMR V1.0.")
+        self.model.load_state_dict(state["model"], strict=True)
+        self.memory.load_state_dict(state["class_prototype_memory"])
+        self.global_prototypes = {
+            int(key): value.to(self.device)
+            for key, value in state["global_prototypes"].items()
+        }
+        self.birth_prototypes = {
+            int(key): value.detach().cpu().clone()
+            for key, value in state["birth_prototypes"].items()
+        }
+        self.reference_relation_classes = [
+            int(value) for value in state["reference_relation_classes"]
+        ]
+        relation = state["reference_relations"]
+        self.reference_relations = (
+            None if relation is None else relation.detach().cpu().clone()
+        )
+        self.classes = [int(value) for value in state["context_classes"].tolist()]
+        self.session_records = list(state.get("session_records", []))
+        self.timings = dict(state.get("timings", {}))
+        stage = int(state["stage"])
+        if stage >= 0:
+            self.model.freeze_for_incremental()
+        if self.memory.class_ids != self.classes:
+            raise RuntimeError("Checkpoint class memory and class list disagree.")
+        if self.reference_relation_classes != self.classes:
+            raise RuntimeError("Checkpoint relation matrix does not cover all seen classes.")
+        if self.reference_relations.shape != (len(self.classes), len(self.classes)):
+            raise RuntimeError("Checkpoint relation matrix has an invalid shape.")
+        return stage
+
     def _write_final_report(self, elapsed):
         expected = int(self.args.sessions)
         if len(self.session_records) != expected:
