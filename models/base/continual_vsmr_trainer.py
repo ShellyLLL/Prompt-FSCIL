@@ -528,13 +528,11 @@ class ContinualVSMRFSCILTrainer:
 
     def train(self):
         started = time.time()
-        trainset, _, _ = get_base_dataloader(self.args)
+        trainset, _, base_testloader = get_base_dataloader(self.args)
         self._train_base(trainset)
-        _, _, testloader = get_new_dataloader(self.args, int(self.args.sessions) - 1)
-        self._evaluate(testloader.dataset, 0)
+        self._evaluate(base_testloader.dataset, 0)
         for session in range(1, int(self.args.sessions)):
-            support_set, _, _ = get_new_dataloader(self.args, session)
+            support_set, _, session_testloader = get_new_dataloader(self.args, session)
             self._incremental_session(support_set, session)
-            _, _, session_testloader = get_new_dataloader(self.args, session)
             self._evaluate(session_testloader.dataset, session)
         return self._write_final_report(time.time() - started)
