@@ -21,25 +21,22 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install torch==2.2.2 torchvision==0.17.2
           python -m pip install timm==0.6.12 numpy==1.26.4 pillow tqdm
-      - name: Compile VSMR implementation
+      - name: Compile implementation
         run: |
           python -m py_compile train.py models/base/continual_vsmr.py models/base/continual_vsmr_metrics.py models/base/continual_vsmr_model.py models/base/continual_vsmr_trainer.py models/base/vsmr_modules.py models/base/vsmr_losses.py models/base/vsmr_resynthesis.py models/base/vsmr_diagnostics.py
-      - name: Test single Prompt and incremental freeze contract
+      - name: Test shared Prompt and identical image/class mapping
         run: |
           cd tests
-          PYTHONPATH=.. python -m unittest test_continual_vsmr.TestVSMRPromptArchitecture.test_single_prompt_and_incremental_parameter_contract -v
-      - name: Test cached and direct Prompt context equivalence
+          PYTHONPATH=.. python -m unittest test_continual_vsmr.TestVSMRMappingAndLosses -v
+      - name: Test spherical clustering and class-level memory
         run: |
           cd tests
-          PYTHONPATH=.. python -m unittest test_continual_vsmr.TestVSMRPromptArchitecture.test_projected_context_matches_raw_context -v
-      - name: Test VSMR prototype utilities
+          PYTHONPATH=.. python -m unittest test_continual_vsmr.TestSphericalKMeans -v
+          PYTHONPATH=.. python -m unittest test_continual_vsmr.TestClassPrototypeMemory -v
+      - name: Test synthetic Base-to-Incremental pipeline and checkpoint round-trip
         run: |
           cd tests
-          PYTHONPATH=.. python -m unittest test_continual_vsmr.TestVSMRPrototypeUtilities -v
-      - name: Test VSMR synthetic training pipeline
-        run: |
-          cd tests
-          PYTHONPATH=.. python -m unittest test_continual_vsmr.TestVSMRSyntheticPipeline -v
+          PYTHONPATH=.. python -m unittest test_continual_vsmr.TestSyntheticBaseIncrementalArchitecture -v
       - name: Run VSMR metrics tests
         run: python -m unittest discover -s tests -p 'test_continual_vsmr_metrics.py' -v
       - name: Run legacy VSMR tests
