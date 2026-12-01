@@ -138,6 +138,7 @@ class ContinualVSMRFSCILTrainer:
 
     @torch.no_grad()
     def _extract(self, dataset, batch_size=None):
+        """Extract frozen ViT features into an indexed CPU FP16 staging cache."""
         original = getattr(dataset, "transform", None)
         if original is None:
             raise RuntimeError("Dataset must expose a transform.")
@@ -145,32 +146,31 @@ class ContinualVSMRFSCILTrainer:
         loader = self._loader(
             dataset, batch_size or int(getattr(self.args, "continual_feature_batch_size", 128))
         )
-        cls_parts, patch_parts, label_parts, index_parts = [], [], [], []
+        size = len(dataset)
+        cls_cache = patch_cache = labels_cache = None
         started = time.time()
         self.model.eval()
         try:
             for images, labels, indices in tqdm(loader, desc="Frozen ViT feature extraction"):
                 cls, patches = self.model.backbone(images.to(self.device, non_blocking=True))
-                cls_parts.append(cls.detach().cpu().half())
-                patch_parts.append(patches.detach().cpu().half())
-                label_parts.append(torch.as_tensor(labels, dtype=torch.long).cpu())
-                index_parts.append(indices.long().cpu())
+                indices = indices.long().cpu()
+                if cls_cache is None:
+                    cls_cache = torch.empty((size, cls.shape[-1]), dtype=torch.float16)
+                    patch_cache = torch.empty(
+                        (size,) + tuple(patches.shape[1:]), dtype=torch.float16
+                    )
+                    labels_cache = torch.empty(size, dtype=torch.long)
+                cls_cache[indices] = cls.detach().cpu().half()
+                patch_cache[indices] = patches.detach().cpu().half()
+                labels_cache[indices] = torch.as_tensor(labels, dtype=torch.long).cpu()
         finally:
             dataset.transform = original
-        if not cls_parts:
+        if cls_cache is None:
             raise RuntimeError("Cannot extract features from an empty dataset.")
-        size = len(dataset)
-        cls = torch.empty((size, cls_parts[0].shape[-1]), dtype=torch.float16)
-        patches = torch.empty((size,) + tuple(patch_parts[0].shape[1:]), dtype=torch.float16)
-        labels = torch.empty(size, dtype=torch.long)
-        indices = torch.cat(index_parts)
-        cls[indices] = torch.cat(cls_parts)
-        patches[indices] = torch.cat(patch_parts)
-        labels[indices] = torch.cat(label_parts)
         self.timings["feature_extraction_seconds"] = (
             self.timings.get("feature_extraction_seconds", 0.0) + time.time() - started
         )
-        return {"cls": cls, "patches": patches, "labels": labels}
+        return {"cls": cls_cache, "patches": patch_cache, "labels": labels_cache}
 
     def _class_tokens(self, patches, labels, classes):
         memory = ClassPrototypeMemory(self.num_tokens)
