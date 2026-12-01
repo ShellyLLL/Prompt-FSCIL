@@ -1,4 +1,4 @@
-"""Reproducible CUB-200 launcher for the unified VSMR method."""
+"""CUB-200 launcher for Continual VSMR-Prompt V1.0."""
 import os
 import subprocess
 import sys
@@ -25,18 +25,14 @@ ARGS = [
     "-epochs_new", "10",
     "-num_workers", "4",
     "-test_batch_size", "64",
-    "--continual_classes_per_batch", "16",
-    "--continual_samples_per_class", "4",
+    "--continual_num_prototype_tokens", "16",
+    "--continual_kmeans_iterations", "10",
+    "--continual_history_position_weight", "0.1",
+    "--continual_history_relation_weight", "0.1",
     "--continual_feature_batch_size", "128",
     "--continual_eval_batch_size", "128",
-    "--continual_history_rep_weight", "0.1",
-    "--continual_history_proto_weight", "0.1",
     "-out", "VSMR",
 ]
 
 if __name__ == "__main__":
-    subprocess.run(
-        [sys.executable, "train.py"] + ARGS,
-        cwd=str(ROOT),
-        check=True,
-    )
+    subprocess.run([sys.executable, "train.py"] + ARGS, cwd=str(ROOT), check=True)
