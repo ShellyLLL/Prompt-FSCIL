@@ -1,23 +1,32 @@
 # PCAS-Prompt: Visual Semantic FSCIL Research Repository
 
-The default implementation on `dev` is **VSMR** (Visual Semantic Decomposition and Prototype Reconstruction), documented in [README_VSMR.md](README_VSMR.md). The previous APL-PRSN, PCAS, LSP and Prompt-Slot-OT implementations remain selectable as explicit historical baselines and are not part of the VSMR computation graph.
+The default \`--method vsmr\` is the visual semantic decomposition and prototype
+reconstruction method documented in [README_VSMR.md](README_VSMR.md). Other
+methods remain selectable as explicit research baselines.
 
-## Run the default method
+## Continual VSMR-Prompt V1.0
 
-```bash
-python train.py --method vsmr -project base -dataset cub200 -vit \
-  -dataroot "$FSCIL_DATA_ROOT" --index_list_root "$FSCIL_INDEX_LIST_ROOT" \
-  -gpu 0 -seed 1 -epochs_base 50 -num_workers 4 -test_batch_size 64
-```
+The separate \`--method continual_vsmr\` implementation on
+\`feature/continual-vsmr-peft\` uses a frozen ImageNet-21K ViT-B/16, one shared
+visual Prompt, common Q/K/V mapping for image and class tokens, Global-Context
+prototype classification, 16 weighted Spherical K-means tokens per class,
+Prompt-only incremental updates, and historical prototype position/relation
+constraints.
 
-See [README_VSMR.md](README_VSMR.md) for the architecture, full objective, incremental protocol, diagnostics, experiment settings, and test commands.
+Persistent memory is class-level aggregated visual tokens only. It does not
+retain or replay historical individual image features.
 
+See [README_CONTINUAL_VSMR_V2.md](README_CONTINUAL_VSMR_V2.md) for the
+V1.0 architecture, training protocol, configuration, and mandatory
+architecture acceptance gate. Despite the historical filename, the document
+describes V1.0 only.
 
-## Continual VSMR-Prompt V2.0
+## Run the Continual VSMR implementation
 
-The separate `--method continual_vsmr` implementation on
-`feature/continual-vsmr-peft` uses one shared Prompt, cached frozen ViT
-features, global/local mean prototypes, and immutable historical representation
-and prototype anchors. It does not use the legacy VSMR OT/reconstruction graph.
-See [README_CONTINUAL_VSMR_V2.md](README_CONTINUAL_VSMR_V2.md) for its
-architecture, runtime/memory plan, launcher, and acceptance tests.
+Do not start a real dataset run until the architecture tests pass and code
+review confirms the unified implementation.
+
+\`\`\`bash
+python -m py_compile train.py models/base/continual_vsmr.py models/base/continual_vsmr_model.py models/base/continual_vsmr_trainer.py
+python -m unittest discover -s tests -p 'test_*vsmr*.py' -v
+\`\`\`
