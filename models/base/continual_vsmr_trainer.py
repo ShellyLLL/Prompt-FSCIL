@@ -183,7 +183,7 @@ class ContinualVSMRFSCILTrainer:
                 )
             centres, weights = spherical_kmeans(
                 selected, self.num_tokens, self.kmeans_iterations,
-                seed=self.seed + int(class_id),
+                seed=self.seed + int(class_id), device=self.device,
             )
             memory.add_class(class_id, centres, weights)
         return memory
