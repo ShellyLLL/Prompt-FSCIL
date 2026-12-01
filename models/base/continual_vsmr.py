@@ -165,7 +165,12 @@ def spherical_kmeans(features, num_clusters=16, iterations=10, seed=0):
         _, assignments, counts = assign_and_repair(centres)
         sums = torch.zeros((num_clusters, dim), dtype=x.dtype)
         sums.index_add_(0, assignments, x)
-        updated = F.normalize(sums, dim=-1)
+        norms = sums.norm(dim=-1, keepdim=True)
+        updated = torch.where(
+            norms > 1e-8,
+            sums / norms.clamp_min(1e-8),
+            centres,
+        )
         converged = torch.max(1.0 - (updated * centres).sum(-1)) < 1e-6
         centres = updated
         if bool(converged):
@@ -174,7 +179,8 @@ def spherical_kmeans(features, num_clusters=16, iterations=10, seed=0):
     _, assignments, counts = assign_and_repair(centres)
     sums = torch.zeros((num_clusters, dim), dtype=x.dtype)
     sums.index_add_(0, assignments, x)
-    centres = F.normalize(sums, dim=-1)
+    norms = sums.norm(dim=-1, keepdim=True)
+    centres = torch.where(norms > 1e-8, sums / norms.clamp_min(1e-8), centres)
     counts = torch.bincount(assignments, minlength=num_clusters)
     if torch.any(counts == 0):
         raise RuntimeError("Spherical K-means failed to produce non-empty clusters.")
