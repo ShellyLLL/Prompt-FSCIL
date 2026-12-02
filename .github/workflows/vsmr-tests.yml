@@ -23,7 +23,7 @@ jobs:
           python -m pip install timm==0.6.12 numpy==1.26.4 pillow tqdm
       - name: Compile implementation
         run: |
-          python -m py_compile train.py models/base/continual_vsmr.py models/base/continual_vsmr_metrics.py models/base/continual_vsmr_model.py models/base/continual_vsmr_trainer.py models/base/vsmr_modules.py models/base/vsmr_losses.py models/base/vsmr_resynthesis.py models/base/vsmr_diagnostics.py
+          python -m py_compile train.py models/base/continual_vsmr.py models/base/continual_vsmr_calibration.py models/base/continual_vsmr_metrics.py models/base/continual_vsmr_model.py models/base/continual_vsmr_trainer.py models/base/vsmr_modules.py models/base/vsmr_losses.py models/base/vsmr_resynthesis.py models/base/vsmr_diagnostics.py
       - name: Test shared Prompt and identical image/class mapping
         run: |
           cd tests
@@ -37,6 +37,10 @@ jobs:
         run: |
           cd tests
           PYTHONPATH=.. python -m unittest test_continual_vsmr.TestSyntheticBaseIncrementalArchitecture -v
+      - name: Test isolated BCMPC calibration primitives and synthetic generalization
+        run: |
+          cd tests
+          PYTHONPATH=.. python -m unittest test_continual_vsmr_calibration -v
       - name: Run VSMR metrics tests
         run: python -m unittest discover -s tests -p 'test_continual_vsmr_metrics.py' -v
       - name: Run legacy VSMR tests
