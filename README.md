@@ -16,6 +16,13 @@ constraints.
 Persistent memory is class-level aggregated visual tokens only. It does not
 retain or replay historical individual image features.
 
+Optional BCMPC calibration is available with `--method continual_vsmr
+--continual_calibration`. It learns a frozen shared channel transform from
+class-disjoint Base episodes and calibrates each novel class's tokens once at
+birth. See [the BCMPC protocol and run guide](docs/BCMPC_VSMR.md) for independent
+Support/Reference/Query splits, validation selection, checkpoints and ablations.
+The default run remains the original Continual VSMR baseline.
+
 See [README_CONTINUAL_VSMR_V2.md](README_CONTINUAL_VSMR_V2.md) for the
 V1.0 architecture, training protocol, configuration, and mandatory
 architecture acceptance gate. Despite the historical filename, the document

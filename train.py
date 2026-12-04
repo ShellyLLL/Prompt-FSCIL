@@ -32,6 +32,23 @@ def get_command_line_parser():
     parser.add_argument('--continual_global_init', type=float, default=0.5)
     parser.add_argument('--continual_feature_batch_size', type=int, default=128)
     parser.add_argument('--continual_eval_batch_size', type=int, default=128)
+    parser.add_argument('--continual_calibration', action='store_true',
+                        help='Train BCMPC on base-only episodes and calibrate novel memory once.')
+    parser.add_argument('--continual_calibration_reference_shots', type=int, default=10)
+    parser.add_argument('--continual_calibration_query_shots', type=int, default=15)
+    parser.add_argument('--continual_calibration_way', type=int, default=5)
+    parser.add_argument('--continual_calibration_old_way', type=int, default=5)
+    parser.add_argument('--continual_calibration_episodes', type=int, default=200)
+    parser.add_argument('--continual_calibration_validation_episodes', type=int, default=10)
+    parser.add_argument('--continual_calibration_validate_every', type=int, default=20)
+    parser.add_argument('--continual_calibration_validation_fraction', type=float, default=0.2)
+    parser.add_argument('--continual_calibration_lr', type=float, default=1e-3)
+    parser.add_argument('--continual_calibration_mean_weight', type=float, default=1.0)
+    parser.add_argument('--continual_calibration_variance_weight', type=float, default=0.1)
+    parser.add_argument('--continual_calibration_query_weight', type=float, default=1.0)
+    parser.add_argument('--continual_calibration_prior_weight', type=float, default=1e-3)
+    parser.add_argument('--continual_calibration_prior', choices=['identity', 'eb'], default='identity')
+    parser.add_argument('--continual_calibration_log_scale_limit', type=float, default=1.5)
     parser.add_argument('--vsmr_prompt_temperature', type=float, default=1.0)
     parser.add_argument('--vsmr_lr', type=float, default=2e-4)
     parser.add_argument('--vsmr_weight_decay', type=float, default=1e-4)
@@ -236,6 +253,8 @@ if __name__ == '__main__':
     
     parser = get_command_line_parser()
     args = parser.parse_args()
+    if args.continual_calibration and args.method != 'continual_vsmr':
+        parser.error('--continual_calibration requires --method continual_vsmr')
 
     set_seed(args.seed)
     pprint(vars(args))

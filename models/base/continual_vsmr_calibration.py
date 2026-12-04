@@ -1,8 +1,7 @@
-"""Independent BCMPC calibration primitives for ContinualVSMR.
+"""BCMPC primitives used by the optional ContinualVSMR calibration stage.
 
-This module is intentionally not wired into the FSCIL trainer yet. It provides
-the bounded channel-wise prototype transform, permutation-invariant weighted
-moments, and an optional empirical-Bayes channel prior for isolated testing.
+Token variance describes dispersion of cluster centres, not total Patch or
+image-level class variance. Empirical Bayes supplies an optional weak prior.
 """
 import torch
 import torch.nn as nn
@@ -165,8 +164,11 @@ class ChannelWisePrototypeCalibrator(nn.Module):
         return F.normalize(transformed, p=2, dim=-1, eps=self.eps)
 
     def prior_loss(self):
-        """Weak EB shrinkage prior plus zero-centred bias regularization."""
+        """Weak, attainable EB target plus zero-centred bias regularization."""
+        target_log_scale = self.eb_prior.clamp_min(self.eps).log().clamp(
+            min=-self.log_scale_limit, max=0.0
+        )
         return (
             torch.log(self.scale.clamp_min(self.eps))
-            - torch.log(self.eb_prior.clamp_min(self.eps))
+            - target_log_scale
         ).square().mean() + self.bias.square().mean()
