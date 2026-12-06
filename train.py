@@ -29,6 +29,13 @@ def get_command_line_parser():
         default='imagenet21k',
         help='Pretrained ViT-B/16 weights for continual_vsmr; imagenet1k selects the ImageNet-1K fine-tuned checkpoint.',
     )
+    parser.add_argument('--continual_backbone', choices=['vit', 'resnet_scratch'], default='vit')
+    parser.add_argument('--scratch_backbone_epochs', type=int, default=100)
+    parser.add_argument('--scratch_backbone_lr', type=float, default=0.1)
+    parser.add_argument('--scratch_backbone_weight_decay', type=float, default=5e-4)
+    parser.add_argument('--scratch_backbone_batch_size', type=int, default=128)
+    parser.add_argument('--scratch_backbone_milestones', nargs='+', type=int, default=[60, 80])
+    parser.add_argument('--scratch_backbone_label_smoothing', type=float, default=0.0)
     parser.add_argument('--continual_num_prototype_tokens', type=int, default=16)
     parser.add_argument('--continual_kmeans_iterations', type=int, default=10)
     parser.add_argument('--continual_prompt_lr', type=float, default=1e-4)
@@ -259,6 +266,8 @@ if __name__ == '__main__':
     
     parser = get_command_line_parser()
     args = parser.parse_args()
+    if args.continual_backbone == 'resnet_scratch' and args.method != 'continual_vsmr':
+        parser.error('--continual_backbone resnet_scratch requires --method continual_vsmr')
     if args.continual_calibration and args.method != 'continual_vsmr':
         parser.error('--continual_calibration requires --method continual_vsmr')
 
