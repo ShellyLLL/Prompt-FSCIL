@@ -175,9 +175,18 @@ class ContinualVSMRFSCILTrainer:
             handle.write(json.dumps(record, ensure_ascii=False) + "\n")
         print("[ContinualVSMR] " + json.dumps(record, ensure_ascii=False, sort_keys=True))
 
+    def _uses_scratch_resnet(self):
+        """Return the selected backbone mode, defaulting to the legacy ViT path.
+
+        Some legacy tests and lightweight restore utilities construct the trainer
+        with __new__ and populate only the fields they need. Keep those callers
+        compatible with the pre-ResNet trainer contract.
+        """
+        return bool(getattr(self, "use_scratch_resnet", False))
+
     def _eval_transform(self):
         backbone = self.model.backbone
-        if self.use_scratch_resnet:
+        if self._uses_scratch_resnet():
             if self.args.dataset == "cifar100":
                 resize_crop = [transforms.Resize((backbone.input_size, backbone.input_size))]
             else:
@@ -377,14 +386,14 @@ class ContinualVSMRFSCILTrainer:
         ):
             raise RuntimeError("Cannot checkpoint an invalid Session relation matrix.")
         state = {
-            "architecture": ("ContinualVSMR-ResNet-Scratch-V1.0" if self.use_scratch_resnet
+            "architecture": ("ContinualVSMR-ResNet-Scratch-V1.0" if self._uses_scratch_resnet()
                              else "ContinualVSMR-Prompt-V1.0"),
-            "backbone_type": self.model.backbone.architecture if self.use_scratch_resnet else "ViT-B/16",
-            "backbone_pretraining": "random_init_base_trained" if self.use_scratch_resnet else self.model.backbone.pretrained_weights,
-            "scratch_backbone_checkpoint": self.scratch_backbone_checkpoint,
+            "backbone_type": self.model.backbone.architecture if self._uses_scratch_resnet() else "ViT-B/16",
+            "backbone_pretraining": "random_init_base_trained" if self._uses_scratch_resnet() else self.model.backbone.pretrained_weights,
+            "scratch_backbone_checkpoint": getattr(self, "scratch_backbone_checkpoint", None),
             "scratch_backbone_state_dict": (
                 {k: v.detach().cpu() for k, v in self.model.backbone.encoder.state_dict().items()}
-                if self.use_scratch_resnet else None
+                if self._uses_scratch_resnet() else None
             ),
             "method": self._method_name(),
             "backbone_pretrained_weights": self.model.backbone.pretrained_weights,
@@ -474,7 +483,7 @@ class ContinualVSMRFSCILTrainer:
 
     def _train_base(self, trainset):
         started = time.time()
-        if self.use_scratch_resnet:
+        if self._uses_scratch_resnet():
             self._train_scratch_backbone(trainset)
         cache = self._extract(trainset)
         labels = cache["labels"]
@@ -728,7 +737,7 @@ class ContinualVSMRFSCILTrainer:
     def load_checkpoint(self, checkpoint_path):
         """Restore a self-contained VSMR V1.0 Session checkpoint."""
         state = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
-        expected_architecture = ("ContinualVSMR-ResNet-Scratch-V1.0" if self.use_scratch_resnet
+        expected_architecture = ("ContinualVSMR-ResNet-Scratch-V1.0" if self._uses_scratch_resnet()
                                  else "ContinualVSMR-Prompt-V1.0")
         if state.get("architecture") != expected_architecture:
             raise RuntimeError("Checkpoint architecture does not match the selected backbone.")
@@ -761,7 +770,7 @@ class ContinualVSMRFSCILTrainer:
                 train_classes | validation_classes != set(metadata["base_classes"])
             ):
                 raise RuntimeError("Checkpoint calibration class split is invalid.")
-        if self.use_scratch_resnet:
+        if self._uses_scratch_resnet():
             backbone_state = state.get("scratch_backbone_state_dict")
             if backbone_state is None:
                 raise RuntimeError("Scratch ResNet checkpoint is missing trained backbone weights.")
