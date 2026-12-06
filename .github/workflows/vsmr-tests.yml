@@ -2,7 +2,7 @@ name: VSMR architecture tests
 
 on:
   push:
-    branches: [dev, feature/continual-vsmr-peft]
+    branches: [dev, feature/continual-vsmr-peft, feature/continual-vsmr-resnet-scratch]
   pull_request:
     branches: [dev]
 
@@ -23,7 +23,7 @@ jobs:
           python -m pip install timm==0.6.12 numpy==1.26.4 pillow tqdm
       - name: Compile implementation
         run: |
-          python -m py_compile train.py models/base/continual_vsmr.py models/base/continual_vsmr_calibration.py models/base/continual_vsmr_calibration_training.py models/base/continual_vsmr_metrics.py models/base/continual_vsmr_model.py models/base/continual_vsmr_trainer.py models/base/vsmr_modules.py models/base/vsmr_losses.py models/base/vsmr_resynthesis.py models/base/vsmr_diagnostics.py
+          python -m py_compile train.py models/base/continual_vsmr.py models/base/continual_vsmr_calibration.py models/base/continual_vsmr_calibration_training.py models/base/continual_vsmr_metrics.py models/base/continual_vsmr_model.py models/base/continual_vsmr_trainer.py models/base/continual_vsmr_resnet_model.py models/base/vsmr_modules.py models/base/vsmr_losses.py models/base/vsmr_resynthesis.py models/base/vsmr_diagnostics.py
       - name: Test shared Prompt and identical image/class mapping
         run: |
           cd tests
