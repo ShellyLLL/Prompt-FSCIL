@@ -21,6 +21,7 @@ from .continual_vsmr import (
     prototype_relation_loss,
 )
 from .continual_vsmr_model import ContinualVSMRViT
+from .continual_vsmr_resnet_model import ContinualVSMRResNet
 from .continual_vsmr_calibration import ChannelWisePrototypeCalibrator
 from .continual_vsmr_calibration_training import (
     CalibrationConfig, fit_prototype_calibrator, split_calibration_classes,
@@ -51,7 +52,8 @@ class IndexedDataset(Dataset):
 
 class ContinualVSMRFSCILTrainer:
     def __init__(self, args):
-        args.vit = True
+        self.use_scratch_resnet = getattr(args, "continual_backbone", "vit") == "resnet_scratch"
+        args.vit = not self.use_scratch_resnet
         self.args = set_up_datasets(args)
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         self.seed = max(0, int(getattr(args, "seed", 1)))
@@ -62,7 +64,9 @@ class ContinualVSMRFSCILTrainer:
         self.kmeans_iterations = int(getattr(args, "continual_kmeans_iterations", 10))
         self.logit_scale = float(getattr(args, "vsmr_logit_scale", 16.0))
         self._validate_config()
-        self.model = ContinualVSMRViT(self.args).to(self.device)
+        self.model = (ContinualVSMRResNet(self.args) if self.use_scratch_resnet
+                      else ContinualVSMRViT(self.args)).to(self.device)
+        self.scratch_backbone_checkpoint = None
         self.calibrator = None
         self.calibration_metadata = {}
         self.calibrated_class_ids = []
@@ -88,7 +92,10 @@ class ContinualVSMRFSCILTrainer:
             "method", "project", "dataset", "dataroot", "index_list_root",
             "base_class", "way", "shot", "sessions", "seed", "gpu",
             "epochs_base", "epochs_new", "num_workers", "test_batch_size", "out",
-            "continual_vit_weights", "vsmr_prompt_temperature", "vsmr_logit_scale", "vsmr_lr",
+            "continual_vit_weights", "continual_backbone", "scratch_backbone_epochs",
+            "scratch_backbone_lr", "scratch_backbone_weight_decay",
+            "scratch_backbone_batch_size", "scratch_backbone_milestones",
+            "vsmr_prompt_temperature", "vsmr_logit_scale", "vsmr_lr",
             "vsmr_weight_decay", "continual_prompt_lr", "continual_prompt_weight_decay",
             "continual_global_init", "continual_num_prototype_tokens",
             "continual_kmeans_iterations", "continual_history_position_weight",
@@ -170,6 +177,12 @@ class ContinualVSMRFSCILTrainer:
 
     def _eval_transform(self):
         backbone = self.model.backbone
+        if self.use_scratch_resnet:
+            return transforms.Compose([
+                transforms.Resize((backbone.input_size, backbone.input_size)),
+                transforms.ToTensor(),
+                transforms.Normalize(backbone.input_mean, backbone.input_std),
+            ])
         interpolation = {
             "nearest": transforms.InterpolationMode.NEAREST,
             "bilinear": transforms.InterpolationMode.BILINEAR,
@@ -208,7 +221,7 @@ class ContinualVSMRFSCILTrainer:
         started = time.time()
         self.model.eval()
         try:
-            for images, labels, indices in tqdm(loader, desc="Frozen ViT feature extraction"):
+            for images, labels, indices in tqdm(loader, desc="Frozen backbone feature extraction"):
                 cls, patches = self.model.backbone(images.to(self.device, non_blocking=True))
                 indices = indices.long().cpu()
                 if cls_cache is None:
@@ -358,7 +371,15 @@ class ContinualVSMRFSCILTrainer:
         ):
             raise RuntimeError("Cannot checkpoint an invalid Session relation matrix.")
         state = {
-            "architecture": "ContinualVSMR-Prompt-V1.0",
+            "architecture": ("ContinualVSMR-ResNet-Scratch-V1.0" if self.use_scratch_resnet
+                             else "ContinualVSMR-Prompt-V1.0"),
+            "backbone_type": self.model.backbone.architecture if self.use_scratch_resnet else "ViT-B/16",
+            "backbone_pretraining": "random_init_base_trained" if self.use_scratch_resnet else self.model.backbone.pretrained_weights,
+            "scratch_backbone_checkpoint": self.scratch_backbone_checkpoint,
+            "scratch_backbone_state_dict": (
+                {k: v.detach().cpu() for k, v in self.model.backbone.encoder.state_dict().items()}
+                if self.use_scratch_resnet else None
+            ),
             "method": self._method_name(),
             "backbone_pretrained_weights": self.model.backbone.pretrained_weights,
             "calibration": self._calibration_checkpoint(),
@@ -376,8 +397,79 @@ class ContinualVSMRFSCILTrainer:
         }
         torch.save(state, os.path.join(self.save_dir, filename))
 
+    def _train_scratch_backbone(self, trainset):
+        """Train random-init CNN on Base classes, then freeze it permanently."""
+        backbone = self.model.backbone
+        original_transform = getattr(trainset, "transform", None)
+        if original_transform is None:
+            raise RuntimeError("Base dataset must expose a transform.")
+        size = backbone.input_size
+        if self.args.dataset == "cifar100":
+            augmentation = [transforms.RandomCrop(size, padding=4),
+                            transforms.RandomHorizontalFlip()]
+        else:
+            augmentation = [transforms.RandomResizedCrop(size, scale=(0.7, 1.0)),
+                            transforms.RandomHorizontalFlip()]
+        trainset.transform = transforms.Compose(augmentation + [
+            transforms.ToTensor(),
+            transforms.Normalize(backbone.input_mean, backbone.input_std),
+        ])
+        loader = DataLoader(
+            trainset, batch_size=int(getattr(self.args, "scratch_backbone_batch_size", 128)),
+            shuffle=True, num_workers=int(getattr(self.args, "num_workers", 4)),
+            pin_memory=self.device.type == "cuda",
+        )
+        head = torch.nn.Linear(backbone.embed_dim, int(self.args.base_class)).to(self.device)
+        optimizer = torch.optim.SGD(
+            list(backbone.encoder.parameters()) + list(head.parameters()),
+            lr=float(getattr(self.args, "scratch_backbone_lr", 0.1)),
+            momentum=0.9, weight_decay=float(getattr(self.args, "scratch_backbone_weight_decay", 5e-4)),
+            nesterov=True,
+        )
+        epochs = int(getattr(self.args, "scratch_backbone_epochs", 100))
+        milestones = list(getattr(self.args, "scratch_backbone_milestones", [60, 80]))
+        scheduler = torch.optim.lr_scheduler.MultiStepLR(optimizer, milestones=milestones, gamma=0.1)
+        started = time.time()
+        for epoch in range(epochs):
+            backbone.encoder.train()
+            head.train()
+            total_loss, correct, count = 0.0, 0, 0
+            for images, labels in loader:
+                images = images.to(self.device, non_blocking=True)
+                labels = torch.as_tensor(labels, device=self.device, dtype=torch.long)
+                fmap = backbone.extract_map(images)
+                features = F.adaptive_avg_pool2d(fmap, 1).flatten(1)
+                logits = head(features)
+                loss = F.cross_entropy(logits, labels)
+                optimizer.zero_grad(set_to_none=True)
+                loss.backward()
+                optimizer.step()
+                total_loss += float(loss.detach()) * len(labels)
+                correct += int((logits.argmax(-1) == labels).sum())
+                count += len(labels)
+            scheduler.step()
+            self._log({"stage": "scratch_backbone_train", "epoch": epoch + 1,
+                       "loss": total_loss / max(count, 1),
+                       "train_accuracy": correct / max(count, 1),
+                       "lr": scheduler.get_last_lr()[0]})
+        backbone.encoder.eval()
+        backbone.requires_grad_(False)
+        trainset.transform = original_transform
+        self.scratch_backbone_checkpoint = os.path.join(self.save_dir, "scratch_backbone_base.pth")
+        torch.save({
+            "architecture": backbone.architecture, "dataset": self.args.dataset,
+            "input_size": backbone.input_size, "embed_dim": backbone.embed_dim,
+            "backbone_state_dict": backbone.encoder.state_dict(),
+            "base_epochs": epochs, "base_classes": int(self.args.base_class), "seed": self.seed,
+        }, self.scratch_backbone_checkpoint)
+        self._log({"stage": "scratch_backbone_frozen",
+                   "checkpoint": self.scratch_backbone_checkpoint,
+                   "seconds": time.time() - started, "trainable_backbone_parameters": 0})
+
     def _train_base(self, trainset):
         started = time.time()
+        if self.use_scratch_resnet:
+            self._train_scratch_backbone(trainset)
         cache = self._extract(trainset)
         labels = cache["labels"]
         expected = list(range(int(self.args.base_class)))
@@ -630,8 +722,10 @@ class ContinualVSMRFSCILTrainer:
     def load_checkpoint(self, checkpoint_path):
         """Restore a self-contained VSMR V1.0 Session checkpoint."""
         state = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
-        if state.get("architecture") != "ContinualVSMR-Prompt-V1.0":
-            raise RuntimeError("Checkpoint architecture is not Continual VSMR V1.0.")
+        expected_architecture = ("ContinualVSMR-ResNet-Scratch-V1.0" if self.use_scratch_resnet
+                                 else "ContinualVSMR-Prompt-V1.0")
+        if state.get("architecture") != expected_architecture:
+            raise RuntimeError("Checkpoint architecture does not match the selected backbone.")
         calibration = state.get("calibration")
         if state.get("method") == "BCMPC-VSMR-V1.0" and calibration is None:
             raise RuntimeError("BCMPC checkpoint is missing its calibration state.")
@@ -661,6 +755,12 @@ class ContinualVSMRFSCILTrainer:
                 train_classes | validation_classes != set(metadata["base_classes"])
             ):
                 raise RuntimeError("Checkpoint calibration class split is invalid.")
+        if self.use_scratch_resnet:
+            backbone_state = state.get("scratch_backbone_state_dict")
+            if backbone_state is None:
+                raise RuntimeError("Scratch ResNet checkpoint is missing trained backbone weights.")
+            self.model.backbone.encoder.load_state_dict(backbone_state, strict=True)
+            self.model.backbone.requires_grad_(False)
         self.model.load_state_dict(state["model"], strict=True)
         self.memory.load_state_dict(state["class_prototype_memory"])
         self.global_prototypes = {
