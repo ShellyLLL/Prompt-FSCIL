@@ -14,6 +14,7 @@ INDEX_ROOT = os.path.abspath(os.path.expanduser(
 
 ARGS = [
     "--method", "continual_vsmr",
+    "--continual_vit_weights", "imagenet1k",
     "-project", "base",
     "-dataset", "cub200",
     "-vit",

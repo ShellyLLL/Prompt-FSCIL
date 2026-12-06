@@ -1,9 +1,11 @@
 """Visual semantic decomposition modules for the unified FSCIL method.
 
-The backbone is a frozen ImageNet-21K ViT-B/16. Shared learnable prompts
-attend softly to its final Patch features and produce an unordered set of
-visual semantic components. No hard assignment, text branch, expert routing,
-or incremental parameter expansion is used.
+The legacy VSMR path defaults to a frozen ImageNet-21K ViT-B/16. The
+Continual VSMR path can also select the ImageNet-1K fine-tuned ViT-B/16
+checkpoint. Shared learnable prompts attend softly to final Patch features
+and produce an unordered set of visual semantic components. No hard
+assignment, text branch, expert routing, or incremental parameter expansion
+is used.
 """
 import math
 
@@ -17,10 +19,21 @@ from models import model_My
 class FrozenViTBackbone(nn.Module):
     """Frozen ViT-B/16 returning normalized CLS and Patch representations."""
 
-    def __init__(self, pretrained=True, encoder=None):
+    def __init__(self, pretrained=True, encoder=None, pretrained_weights="imagenet21k"):
         super().__init__()
+        pretrained_weights = str(pretrained_weights).lower()
+        model_names = {
+            "imagenet1k": "vit_base_patch16_224",
+            "imagenet21k": "vit_base_patch16_224_in21k",
+        }
+        if pretrained_weights not in model_names:
+            raise ValueError(
+                "pretrained_weights must be 'imagenet1k' or 'imagenet21k'."
+            )
+        self.pretrained_weights = pretrained_weights
         if encoder is None:
-            self.encoder = model_My.vit_base_patch16_224_in21k(
+            model_factory = getattr(model_My, model_names[pretrained_weights])
+            self.encoder = model_factory(
                 pretrained=bool(pretrained),
                 num_classes=0,
                 global_pool="token",

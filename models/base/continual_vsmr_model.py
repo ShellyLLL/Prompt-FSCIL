@@ -93,8 +93,15 @@ class ContinualVSMRViT(nn.Module):
     def __init__(self, args, encoder=None):
         super().__init__()
         if bool(getattr(args, "scratch", False)):
-            raise ValueError("VSMR requires pretrained ImageNet-21K ViT-B/16.")
-        self.backbone = FrozenViTBackbone(pretrained=True, encoder=encoder)
+            raise ValueError(
+                "Continual VSMR requires an ImageNet-pretrained ViT-B/16; "
+                "scratch backbone initialization is not supported."
+            )
+        self.backbone = FrozenViTBackbone(
+            pretrained=True,
+            encoder=encoder,
+            pretrained_weights=getattr(args, "continual_vit_weights", "imagenet21k"),
+        )
         self.context = PromptGuidedVisualContext(
             embed_dim=self.backbone.embed_dim,
             temperature=float(getattr(args, "vsmr_prompt_temperature", 1.0)),

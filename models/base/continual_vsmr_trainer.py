@@ -88,7 +88,7 @@ class ContinualVSMRFSCILTrainer:
             "method", "project", "dataset", "dataroot", "index_list_root",
             "base_class", "way", "shot", "sessions", "seed", "gpu",
             "epochs_base", "epochs_new", "num_workers", "test_batch_size", "out",
-            "vsmr_prompt_temperature", "vsmr_logit_scale", "vsmr_lr",
+            "continual_vit_weights", "vsmr_prompt_temperature", "vsmr_logit_scale", "vsmr_lr",
             "vsmr_weight_decay", "continual_prompt_lr", "continual_prompt_weight_decay",
             "continual_global_init", "continual_num_prototype_tokens",
             "continual_kmeans_iterations", "continual_history_position_weight",
@@ -360,6 +360,7 @@ class ContinualVSMRFSCILTrainer:
         state = {
             "architecture": "ContinualVSMR-Prompt-V1.0",
             "method": self._method_name(),
+            "backbone_pretrained_weights": self.model.backbone.pretrained_weights,
             "calibration": self._calibration_checkpoint(),
             "stage": int(stage),
             "model": self.model.state_dict(),

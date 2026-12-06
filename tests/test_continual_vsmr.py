@@ -1,5 +1,6 @@
 import unittest
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import torch
 import torch.nn as nn
@@ -13,6 +14,7 @@ from models.base.continual_vsmr_model import (
     ContinualVSMRViT, PromptGuidedVisualContext,
 )
 from models.base.continual_vsmr_trainer import ContinualVSMRFSCILTrainer
+from models.base.vsmr_modules import FrozenViTBackbone
 
 
 class DummyPatchEmbed(nn.Module):
@@ -27,14 +29,16 @@ class DummyPatchEmbed(nn.Module):
 
 
 class DummyViTEncoder(nn.Module):
-    def __init__(self, dim=8):
+    def __init__(self, dim=8, num_blocks=2):
         super().__init__()
         self.num_features = dim
         self.patch_embed = DummyPatchEmbed(dim)
         self.cls_token = nn.Parameter(torch.zeros(1, 1, dim))
         self.pos_embed = nn.Parameter(torch.zeros(1, 5, dim))
         self.pos_drop = nn.Identity()
-        self.blocks = nn.ModuleList([nn.Linear(dim, dim), nn.Linear(dim, dim)])
+        self.blocks = nn.ModuleList([
+            nn.Linear(dim, dim) for _ in range(num_blocks)
+        ])
         self.norm = nn.LayerNorm(dim)
         self.default_cfg = {
             "mean": (0.5, 0.5, 0.5), "std": (0.5, 0.5, 0.5),
@@ -46,6 +50,52 @@ class DummyViTEncoder(nn.Module):
             self.cls_token.expand(patches.shape[0], -1, -1), patches
         ], dim=1)
         return self.pos_drop(tokens + self.pos_embed)
+
+
+class TestFrozenViTBackboneWeights(unittest.TestCase):
+    def _encoder(self):
+        return DummyViTEncoder(dim=768, num_blocks=12)
+
+    def _factory_kwargs(self):
+        return {
+            "pretrained": True,
+            "num_classes": 0,
+            "global_pool": "token",
+            "drop_rate": 0.0,
+            "attn_drop_rate": 0.0,
+            "drop_path_rate": 0.0,
+        }
+
+    def test_imagenet1k_selects_imagenet1k_finetuned_vit_b16(self):
+        encoder = self._encoder()
+        with patch(
+            "models.base.vsmr_modules.model_My.vit_base_patch16_224",
+            return_value=encoder,
+        ) as imagenet1k, patch(
+            "models.base.vsmr_modules.model_My.vit_base_patch16_224_in21k"
+        ) as imagenet21k:
+            backbone = FrozenViTBackbone(
+                pretrained=True, pretrained_weights="imagenet1k"
+            )
+
+        imagenet1k.assert_called_once_with(**self._factory_kwargs())
+        imagenet21k.assert_not_called()
+        self.assertEqual(backbone.pretrained_weights, "imagenet1k")
+        self.assertFalse(any(p.requires_grad for p in backbone.parameters()))
+
+    def test_default_keeps_existing_imagenet21k_weights(self):
+        encoder = self._encoder()
+        with patch(
+            "models.base.vsmr_modules.model_My.vit_base_patch16_224"
+        ) as imagenet1k, patch(
+            "models.base.vsmr_modules.model_My.vit_base_patch16_224_in21k",
+            return_value=encoder,
+        ) as imagenet21k:
+            backbone = FrozenViTBackbone(pretrained=True)
+
+        imagenet21k.assert_called_once_with(**self._factory_kwargs())
+        imagenet1k.assert_not_called()
+        self.assertEqual(backbone.pretrained_weights, "imagenet21k")
 
 
 class TestSphericalKMeans(unittest.TestCase):
