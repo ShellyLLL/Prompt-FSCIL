@@ -178,8 +178,14 @@ class ContinualVSMRFSCILTrainer:
     def _eval_transform(self):
         backbone = self.model.backbone
         if self.use_scratch_resnet:
-            return transforms.Compose([
-                transforms.Resize((backbone.input_size, backbone.input_size)),
+            if self.args.dataset == "cifar100":
+                resize_crop = [transforms.Resize((backbone.input_size, backbone.input_size))]
+            else:
+                resize_crop = [
+                    transforms.Resize(backbone.input_size),
+                    transforms.CenterCrop(backbone.input_size),
+                ]
+            return transforms.Compose(resize_crop + [
                 transforms.ToTensor(),
                 transforms.Normalize(backbone.input_mean, backbone.input_std),
             ])
