@@ -8,6 +8,7 @@ assignment, text branch, expert routing, or incremental parameter expansion
 is used.
 """
 import math
+import os
 
 import torch
 import torch.nn as nn
@@ -17,83 +18,158 @@ from models import model_My
 
 
 class FrozenViTBackbone(nn.Module):
-    """Frozen ViT-B/16 returning normalized CLS and Patch representations."""
+    """Frozen ViT-B/16 or OpenAI CLIP ViT-B/16 feature extractor.
 
-    def __init__(self, pretrained=True, encoder=None, pretrained_weights="imagenet21k"):
+    The OpenAI CLIP path returns the 768-D pre-projection CLS representation
+    (after ln_post) and the 196 768-D Transformer Patch tokens. The CLIP
+    visual projection to 512-D is intentionally not applied to either stream.
+    """
+
+    CLIP_MEAN = (0.48145466, 0.4578275, 0.40821073)
+    CLIP_STD = (0.26862954, 0.26130258, 0.27577711)
+
+    def __init__(self, pretrained=True, encoder=None, pretrained_weights="imagenet21k",
+                 download_root=None):
         super().__init__()
         pretrained_weights = str(pretrained_weights).lower()
-        model_names = {
-            "imagenet1k": "vit_base_patch16_224",
-            "imagenet21k": "vit_base_patch16_224_in21k",
-        }
-        if pretrained_weights not in model_names:
-            raise ValueError(
-                "pretrained_weights must be 'imagenet1k' or 'imagenet21k'."
-            )
         self.pretrained_weights = pretrained_weights
-        if encoder is None:
-            model_factory = getattr(model_My, model_names[pretrained_weights])
-            self.encoder = model_factory(
-                pretrained=bool(pretrained),
-                num_classes=0,
-                global_pool="token",
-                drop_rate=0.0,
-                attn_drop_rate=0.0,
-                drop_path_rate=0.0,
-            )
-        else:
-            self.encoder = encoder
+        self._is_openai_clip = pretrained_weights == "openai_clip"
 
-        self.embed_dim = int(
-            getattr(self.encoder, "num_features",
-                    getattr(self.encoder, "embed_dim", 768))
-        )
-        if encoder is None:
-            patch_size = getattr(
-                getattr(self.encoder, "patch_embed", None), "patch_size", None
-            )
-            if isinstance(patch_size, int):
-                patch_size = (patch_size, patch_size)
-            elif patch_size is not None:
-                patch_size = tuple(patch_size)
-            if (
-                self.embed_dim != 768
-                or len(self.encoder.blocks) != 12
-                or patch_size != (16, 16)
-            ):
-                raise RuntimeError(
-                    "VSMR requires the repository's pretrained ViT-B/16 "
-                    "(patch 16, 768 dimensions and 12 Transformer blocks)."
+        if self._is_openai_clip:
+            if encoder is None:
+                if not pretrained:
+                    raise ValueError("OpenAI CLIP mode requires the official pretrained weights.")
+                try:
+                    import clip
+                except ImportError as exc:
+                    raise ImportError(
+                        "OpenAI CLIP is required for --continual_backbone openai_clip. "
+                        "Install it with: pip install git+https://github.com/openai/CLIP.git"
+                    ) from exc
+                load_kwargs = {"device": "cpu", "jit": False}
+                if download_root:
+                    load_kwargs["download_root"] = os.path.expanduser(str(download_root))
+                clip_model, _ = clip.load("ViT-B/16", **load_kwargs)
+                encoder = clip_model.visual
+                del clip_model
+            self.encoder = encoder
+            self.architecture = "OpenAI-CLIP-ViT-B/16"
+            self.embed_dim = 768
+            self.input_size = 224
+            self.input_mean = self.CLIP_MEAN
+            self.input_std = self.CLIP_STD
+            self.input_interpolation = "bicubic"
+            # OpenAI's preprocessing resizes the shorter edge to 224, then
+            # center-crops 224; this corresponds to crop_pct=1.0 here.
+            self.input_crop_pct = 1.0
+            self._validate_openai_clip_visual()
+        else:
+            model_names = {
+                "imagenet1k": "vit_base_patch16_224",
+                "imagenet21k": "vit_base_patch16_224_in21k",
+            }
+            if pretrained_weights not in model_names:
+                raise ValueError(
+                    "pretrained_weights must be 'imagenet1k', 'imagenet21k', or 'openai_clip'."
                 )
+            if encoder is None:
+                model_factory = getattr(model_My, model_names[pretrained_weights])
+                self.encoder = model_factory(
+                    pretrained=bool(pretrained),
+                    num_classes=0,
+                    global_pool="token",
+                    drop_rate=0.0,
+                    attn_drop_rate=0.0,
+                    drop_path_rate=0.0,
+                )
+            else:
+                self.encoder = encoder
+
+            self.embed_dim = int(
+                getattr(self.encoder, "num_features",
+                        getattr(self.encoder, "embed_dim", 768))
+            )
+            self.architecture = "ViT-B/16"
+            self.input_size = 224
+            if encoder is None:
+                patch_size = getattr(
+                    getattr(self.encoder, "patch_embed", None), "patch_size", None
+                )
+                if isinstance(patch_size, int):
+                    patch_size = (patch_size, patch_size)
+                elif patch_size is not None:
+                    patch_size = tuple(patch_size)
+                if (
+                    self.embed_dim != 768
+                    or len(self.encoder.blocks) != 12
+                    or patch_size != (16, 16)
+                ):
+                    raise RuntimeError(
+                        "VSMR requires the repository's pretrained ViT-B/16 "
+                        "(patch 16, 768 dimensions and 12 Transformer blocks)."
+                    )
+
+            # timm 0.6.12 exposes the resolved checkpoint metadata as default_cfg.
+            pretrained_cfg = getattr(self.encoder, "pretrained_cfg", None)
+            if not isinstance(pretrained_cfg, dict) or "mean" not in pretrained_cfg:
+                pretrained_cfg = getattr(self.encoder, "default_cfg", {})
+            if not isinstance(pretrained_cfg, dict):
+                pretrained_cfg = {}
+            self.input_mean = tuple(float(x) for x in pretrained_cfg.get(
+                "mean", (0.5, 0.5, 0.5)
+            ))
+            self.input_std = tuple(float(x) for x in pretrained_cfg.get(
+                "std", (0.5, 0.5, 0.5)
+            ))
+            self.input_interpolation = str(
+                pretrained_cfg.get("interpolation", "bicubic")
+            ).lower()
+            self.input_crop_pct = float(pretrained_cfg.get("crop_pct", 0.9))
+
+        if len(self.input_mean) != 3 or len(self.input_std) != 3:
+            raise RuntimeError("Backbone preprocessing must define RGB mean/std.")
+        if any(value <= 0 for value in self.input_std):
+            raise RuntimeError("Backbone preprocessing standard deviations must be positive.")
+        if not 0.0 < self.input_crop_pct <= 1.0:
+            raise RuntimeError("Backbone preprocessing crop_pct must be in (0,1].")
 
         for parameter in self.encoder.parameters():
             parameter.requires_grad_(False)
         self.encoder.eval()
 
-        # timm 0.6.12 exposes the resolved checkpoint metadata as default_cfg.
-        # Read it from the instantiated model so preprocessing follows the
-        # actual ViT-B/16 weights rather than the downstream dataset defaults.
-        pretrained_cfg = getattr(self.encoder, "pretrained_cfg", None)
-        if not isinstance(pretrained_cfg, dict) or "mean" not in pretrained_cfg:
-            pretrained_cfg = getattr(self.encoder, "default_cfg", {})
-        if not isinstance(pretrained_cfg, dict):
-            pretrained_cfg = {}
-        self.input_mean = tuple(float(x) for x in pretrained_cfg.get(
-            "mean", (0.5, 0.5, 0.5)
-        ))
-        self.input_std = tuple(float(x) for x in pretrained_cfg.get(
-            "std", (0.5, 0.5, 0.5)
-        ))
-        self.input_interpolation = str(
-            pretrained_cfg.get("interpolation", "bicubic")
-        ).lower()
-        self.input_crop_pct = float(pretrained_cfg.get("crop_pct", 0.9))
-        if len(self.input_mean) != 3 or len(self.input_std) != 3:
-            raise RuntimeError("ViT preprocessing config must define RGB mean/std.")
-        if any(value <= 0 for value in self.input_std):
-            raise RuntimeError("ViT preprocessing standard deviations must be positive.")
-        if not 0.0 < self.input_crop_pct <= 1.0:
-            raise RuntimeError("ViT preprocessing crop_pct must be in (0,1].")
+    def _validate_openai_clip_visual(self):
+        required = (
+            "conv1", "class_embedding", "positional_embedding", "ln_pre",
+            "transformer", "ln_post", "proj",
+        )
+        missing = [name for name in required if not hasattr(self.encoder, name)]
+        if missing:
+            raise RuntimeError(
+                "Expected the official OpenAI CLIP ViT visual tower; missing {}."
+                .format(", ".join(missing))
+            )
+        conv = self.encoder.conv1
+        patch_kernel = tuple(conv.kernel_size)
+        patch_stride = tuple(conv.stride)
+        position = self.encoder.positional_embedding
+        blocks = getattr(self.encoder.transformer, "resblocks", None)
+        projection = self.encoder.proj
+        resolution = int(getattr(self.encoder, "input_resolution", 224))
+        if (
+            int(self.encoder.class_embedding.numel()) != 768
+            or patch_kernel != (16, 16)
+            or patch_stride != (16, 16)
+            or tuple(position.shape) != (197, 768)
+            or blocks is None
+            or len(blocks) != 12
+            or projection is None
+            or tuple(projection.shape) != (768, 512)
+            or resolution != 224
+        ):
+            raise RuntimeError(
+                "Expected OpenAI CLIP ViT-B/16 (224px, 16px patches, "
+                "12 blocks, 768-D width, 512-D projection)."
+            )
 
     def train(self, mode=True):
         super().train(mode)
@@ -104,8 +180,38 @@ class FrozenViTBackbone(nn.Module):
     def forward(self, images):
         if images.ndim != 4 or images.shape[1] != 3:
             raise ValueError("Expected RGB images with shape [B,3,H,W].")
-        if tuple(images.shape[-2:]) != (224, 224):
-            raise ValueError("The frozen ViT-B/16 requires 224x224 images.")
+        if tuple(images.shape[-2:]) != (self.input_size, self.input_size):
+            raise ValueError(
+                "The frozen {} requires {}x{} images.".format(
+                    self.architecture, self.input_size, self.input_size
+                )
+            )
+
+        if self._is_openai_clip:
+            # This follows OpenAI CLIP's visual forward up to the Transformer
+            # output. ln_post is applied to CLS exactly as in CLIP; visual.proj
+            # is deliberately omitted to retain VSMR's 768-D feature contract.
+            visual = self.encoder
+            x = visual.conv1(images.to(dtype=visual.conv1.weight.dtype))
+            x = x.reshape(x.shape[0], x.shape[1], -1).permute(0, 2, 1)
+            class_token = visual.class_embedding.to(
+                device=x.device, dtype=x.dtype
+            ).reshape(1, 1, -1).expand(x.shape[0], 1, -1)
+            x = torch.cat([class_token, x], dim=1)
+            x = x + visual.positional_embedding.to(device=x.device, dtype=x.dtype)
+            x = visual.ln_pre(x)
+            x = visual.transformer(x.permute(1, 0, 2)).permute(1, 0, 2)
+            global_features = visual.ln_post(x[:, 0, :])
+            patch_features = x[:, 1:, :]
+            if patch_features.shape[1:] != (196, 768):
+                raise RuntimeError(
+                    "OpenAI CLIP ViT-B/16 must return 196 Patch tokens of width 768; "
+                    "got {}.".format(tuple(patch_features.shape))
+                )
+            return (
+                F.normalize(global_features.float(), p=2, dim=-1),
+                F.normalize(patch_features.float(), p=2, dim=-1),
+            )
 
         tokens = self.encoder.patch_embed(images)
         tokens = self.encoder._pos_embed(tokens)
@@ -118,7 +224,6 @@ class FrozenViTBackbone(nn.Module):
         if patch_features.shape[1] == 0:
             raise RuntimeError("The ViT backbone returned no Patch features.")
         return global_features, patch_features
-
 
 class VisualSemanticDecomposer(nn.Module):
     """Shared soft prompts that pool Patch features into unordered parts."""

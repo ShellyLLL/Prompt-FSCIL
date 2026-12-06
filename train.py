@@ -27,9 +27,18 @@ def get_command_line_parser():
         '--continual_vit_weights',
         choices=['imagenet21k', 'imagenet1k'],
         default='imagenet21k',
-        help='Pretrained ViT-B/16 weights for continual_vsmr; imagenet1k selects the ImageNet-1K fine-tuned checkpoint.',
+        help='Pretrained timm ViT-B/16 weights when --continual_backbone vit is selected.',
     )
-    parser.add_argument('--continual_backbone', choices=['vit', 'resnet_scratch'], default='vit')
+    parser.add_argument(
+        '--continual_backbone',
+        choices=['openai_clip', 'vit', 'resnet_scratch'],
+        default='openai_clip',
+        help='Frozen visual backbone for continual_vsmr; openai_clip uses official OpenAI CLIP ViT-B/16.',
+    )
+    parser.add_argument(
+        '--continual_clip_download_root', type=str, default=None,
+        help='Optional cache directory for the official OpenAI CLIP ViT-B/16 checkpoint.',
+    )
     parser.add_argument('--scratch_backbone_epochs', type=int, default=100)
     parser.add_argument('--scratch_backbone_lr', type=float, default=0.1)
     parser.add_argument('--scratch_backbone_weight_decay', type=float, default=5e-4)

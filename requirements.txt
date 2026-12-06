@@ -331,6 +331,8 @@ tensorboard==2.12.0
 # three-merge==0.1.1
 # tifffile==2021.7.2
 # timm==0.6.12
+# Official OpenAI CLIP implementation used to load the ViT-B/16 visual checkpoint.
+git+https://github.com/openai/CLIP.git@d05afc436d78f1c48dc0dbf8e5980a9d471f35f6
 # tinycss==0.4
 # tldextract==3.2.0
 # tokenizers==0.13.3

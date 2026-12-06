@@ -32,6 +32,11 @@ from .continual_vsmr_metrics import (
 )
 
 
+def _convert_to_rgb(image):
+    """Match OpenAI CLIP preprocessing while remaining worker-picklable."""
+    return image.convert("RGB") if hasattr(image, "convert") else image
+
+
 class IndexedDataset(Dataset):
     def __init__(self, dataset):
         self.dataset = dataset
@@ -52,7 +57,13 @@ class IndexedDataset(Dataset):
 
 class ContinualVSMRFSCILTrainer:
     def __init__(self, args):
-        self.use_scratch_resnet = getattr(args, "continual_backbone", "vit") == "resnet_scratch"
+        backbone_mode = str(getattr(args, "continual_backbone", "vit")).lower()
+        if backbone_mode not in {"vit", "openai_clip", "resnet_scratch"}:
+            raise ValueError(
+                "continual_backbone must be 'openai_clip', 'vit', or 'resnet_scratch'."
+            )
+        self.use_scratch_resnet = backbone_mode == "resnet_scratch"
+        self.use_openai_clip = backbone_mode == "openai_clip"
         args.vit = not self.use_scratch_resnet
         self.args = set_up_datasets(args)
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -92,7 +103,8 @@ class ContinualVSMRFSCILTrainer:
             "method", "project", "dataset", "dataroot", "index_list_root",
             "base_class", "way", "shot", "sessions", "seed", "gpu",
             "epochs_base", "epochs_new", "num_workers", "test_batch_size", "out",
-            "continual_vit_weights", "continual_backbone", "scratch_backbone_epochs",
+            "continual_vit_weights", "continual_backbone", "continual_clip_download_root",
+            "scratch_backbone_epochs",
             "scratch_backbone_lr", "scratch_backbone_weight_decay",
             "scratch_backbone_batch_size", "scratch_backbone_milestones",
             "vsmr_prompt_temperature", "vsmr_logit_scale", "vsmr_lr",
@@ -206,12 +218,17 @@ class ContinualVSMRFSCILTrainer:
         }.get(str(backbone.input_interpolation).lower())
         if interpolation is None:
             raise ValueError("Unsupported ViT interpolation: {}".format(backbone.input_interpolation))
-        resize = int(round(224.0 / float(backbone.input_crop_pct)))
-        return transforms.Compose([
+        input_size = int(getattr(backbone, "input_size", 224))
+        resize = int(round(float(input_size) / float(backbone.input_crop_pct)))
+        transform_steps = []
+        if getattr(backbone, "pretrained_weights", None) == "openai_clip":
+            transform_steps.append(transforms.Lambda(_convert_to_rgb))
+        transform_steps.extend([
             transforms.Resize(resize, interpolation=interpolation),
-            transforms.CenterCrop(224), transforms.ToTensor(),
+            transforms.CenterCrop(input_size), transforms.ToTensor(),
             transforms.Normalize(backbone.input_mean, backbone.input_std),
         ])
+        return transforms.Compose(transform_steps)
 
     def _loader(self, dataset, batch_size):
         workers = int(getattr(self.args, "num_workers", 4))
@@ -386,10 +403,18 @@ class ContinualVSMRFSCILTrainer:
         ):
             raise RuntimeError("Cannot checkpoint an invalid Session relation matrix.")
         state = {
-            "architecture": ("ContinualVSMR-ResNet-Scratch-V1.0" if self._uses_scratch_resnet()
-                             else "ContinualVSMR-Prompt-V1.0"),
-            "backbone_type": self.model.backbone.architecture if self._uses_scratch_resnet() else "ViT-B/16",
-            "backbone_pretraining": "random_init_base_trained" if self._uses_scratch_resnet() else self.model.backbone.pretrained_weights,
+            "architecture": getattr(
+                self.model, "architecture_id",
+                "ContinualVSMR-ResNet-Scratch-V1.0" if self._uses_scratch_resnet()
+                else "ContinualVSMR-Prompt-V1.0",
+            ),
+            "backbone_type": self.model.backbone.architecture,
+            "backbone_pretraining": (
+                "random_init_base_trained" if self._uses_scratch_resnet()
+                else self.model.backbone.pretrained_weights
+            ),
+            "backbone_input_size": int(self.model.backbone.input_size),
+            "backbone_embed_dim": int(self.model.backbone.embed_dim),
             "scratch_backbone_checkpoint": getattr(self, "scratch_backbone_checkpoint", None),
             "scratch_backbone_state_dict": (
                 {k: v.detach().cpu() for k, v in self.model.backbone.encoder.state_dict().items()}
@@ -737,10 +762,22 @@ class ContinualVSMRFSCILTrainer:
     def load_checkpoint(self, checkpoint_path):
         """Restore a self-contained VSMR V1.0 Session checkpoint."""
         state = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
-        expected_architecture = ("ContinualVSMR-ResNet-Scratch-V1.0" if self._uses_scratch_resnet()
-                                 else "ContinualVSMR-Prompt-V1.0")
+        expected_architecture = getattr(
+            self.model, "architecture_id",
+            "ContinualVSMR-ResNet-Scratch-V1.0" if self._uses_scratch_resnet()
+            else "ContinualVSMR-Prompt-V1.0",
+        )
         if state.get("architecture") != expected_architecture:
             raise RuntimeError("Checkpoint architecture does not match the selected backbone.")
+        saved_backbone_weights = state.get("backbone_pretrained_weights")
+        if (
+            saved_backbone_weights is not None
+            and saved_backbone_weights != self.model.backbone.pretrained_weights
+        ):
+            raise RuntimeError(
+                "Checkpoint backbone weights ({}) do not match the selected backbone ({})."
+                .format(saved_backbone_weights, self.model.backbone.pretrained_weights)
+            )
         calibration = state.get("calibration")
         if state.get("method") == "BCMPC-VSMR-V1.0" and calibration is None:
             raise RuntimeError("BCMPC checkpoint is missing its calibration state.")

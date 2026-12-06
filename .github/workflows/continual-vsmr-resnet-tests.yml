@@ -1,4 +1,4 @@
-name: Continual VSMR scratch ResNet tests
+name: Continual VSMR backbone tests
 
 on:
   push:
@@ -7,7 +7,7 @@ on:
     branches: [feature/continual-vsmr-resnet-scratch]
 
 jobs:
-  scratch-resnet-tests:
+  backbone-tests:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -21,10 +21,13 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install torch==2.2.2 torchvision==0.17.2
           python -m pip install timm==0.6.12 numpy==1.26.4 pillow tqdm
-      - name: Compile scratch ResNet implementation
+          python -m pip install git+https://github.com/openai/CLIP.git@d05afc436d78f1c48dc0dbf8e5980a9d471f35f6
+      - name: Compile Continual VSMR backbones
         run: |
-          python -m py_compile train.py models/base/continual_vsmr.py models/base/continual_vsmr_model.py models/base/continual_vsmr_resnet_model.py models/base/continual_vsmr_trainer.py models/base/continual_vsmr_calibration.py models/base/continual_vsmr_calibration_training.py
-      - name: Test scratch ResNet feature interfaces and freezing
+          python -m py_compile train.py models/base/continual_vsmr.py models/base/continual_vsmr_model.py models/base/continual_vsmr_resnet_model.py models/base/vsmr_modules.py models/base/continual_vsmr_trainer.py models/base/continual_vsmr_calibration.py models/base/continual_vsmr_calibration_training.py tests/test_continual_vsmr_clip.py
+      - name: Test OpenAI CLIP ViT-B/16 adapter and preprocessing
+        run: python -m unittest discover -s tests -p 'test_continual_vsmr_clip.py' -v
+      - name: Test retained scratch ResNet feature interfaces and freezing
         run: python -m unittest discover -s tests -p 'test_continual_vsmr_resnet.py' -v
       - name: Test existing Continual VSMR contracts
         run: |

@@ -88,19 +88,35 @@ class GlobalContextFusion(nn.Module):
 
 
 class ContinualVSMRViT(nn.Module):
-    """Frozen ViT-B/16 with shared Prompt mapping and Global-Context classifier."""
+    """Frozen pretrained ViT/CLIP visual tower with shared Prompt adaptation."""
 
     def __init__(self, args, encoder=None):
         super().__init__()
         if bool(getattr(args, "scratch", False)):
             raise ValueError(
-                "Continual VSMR requires an ImageNet-pretrained ViT-B/16; "
-                "scratch backbone initialization is not supported."
+                "Continual VSMR requires a pretrained ViT/CLIP visual backbone; "
+                "scratch backbone initialization is not supported in this model."
             )
+        backbone_mode = str(getattr(args, "continual_backbone", "vit")).lower()
+        if backbone_mode == "openai_clip":
+            pretrained_weights = "openai_clip"
+        elif backbone_mode == "vit":
+            pretrained_weights = getattr(args, "continual_vit_weights", "imagenet21k")
+        else:
+            raise ValueError(
+                "ContinualVSMRViT supports continual_backbone='vit' or 'openai_clip'; "
+                "use the dedicated ResNet model for resnet_scratch."
+            )
+        self.architecture_id = (
+            "ContinualVSMR-OpenAI-CLIP-ViT-B16-V1.0"
+            if pretrained_weights == "openai_clip"
+            else "ContinualVSMR-Prompt-V1.0"
+        )
         self.backbone = FrozenViTBackbone(
             pretrained=True,
             encoder=encoder,
-            pretrained_weights=getattr(args, "continual_vit_weights", "imagenet21k"),
+            pretrained_weights=pretrained_weights,
+            download_root=getattr(args, "continual_clip_download_root", None),
         )
         self.context = PromptGuidedVisualContext(
             embed_dim=self.backbone.embed_dim,
