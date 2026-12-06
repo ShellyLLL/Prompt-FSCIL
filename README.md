@@ -1,5 +1,10 @@
 # PCAS-Prompt: Visual Semantic FSCIL Research Repository
 
+On `feature/continual-vsmr-resnet18`, `--method continual_vsmr` defaults to frozen
+ImageNet-1K ResNet-18 with dataset-specific 32/84/224 inputs for CIFAR-100,
+miniImageNet and CUB-200. See [the ResNet-18 protocol and commands](docs/CONTINUAL_VSMR_RESNET18.md).
+Select `--continual_backbone vit_b16` for the original Continual VSMR backbone.
+
 The default \`--method vsmr\` is the visual semantic decomposition and prototype
 reconstruction method documented in [README_VSMR.md](README_VSMR.md). Other
 methods remain selectable as explicit research baselines.

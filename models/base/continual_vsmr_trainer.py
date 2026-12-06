@@ -20,7 +20,8 @@ from .continual_vsmr import (
     prototype_position_loss,
     prototype_relation_loss,
 )
-from .continual_vsmr_model import ContinualVSMRViT
+from .continual_vsmr_model import ContinualVSMR
+from .continual_vsmr_backbones import backbone_signature
 from .continual_vsmr_calibration import ChannelWisePrototypeCalibrator
 from .continual_vsmr_calibration_training import (
     CalibrationConfig, fit_prototype_calibrator, split_calibration_classes,
@@ -51,7 +52,7 @@ class IndexedDataset(Dataset):
 
 class ContinualVSMRFSCILTrainer:
     def __init__(self, args):
-        args.vit = True
+        args.vit = getattr(args, "continual_backbone", "vit_b16") == "vit_b16"
         self.args = set_up_datasets(args)
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         self.seed = max(0, int(getattr(args, "seed", 1)))
@@ -62,7 +63,7 @@ class ContinualVSMRFSCILTrainer:
         self.kmeans_iterations = int(getattr(args, "continual_kmeans_iterations", 10))
         self.logit_scale = float(getattr(args, "vsmr_logit_scale", 16.0))
         self._validate_config()
-        self.model = ContinualVSMRViT(self.args).to(self.device)
+        self.model = ContinualVSMR(self.args).to(self.device)
         self.calibrator = None
         self.calibration_metadata = {}
         self.calibrated_class_ids = []
@@ -79,7 +80,7 @@ class ContinualVSMRFSCILTrainer:
         repo_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
         root = root if os.path.isabs(root) else os.path.join(repo_root, "checkpoint", root)
         self.save_dir = os.path.join(
-            root, self.args.dataset, "ContinualVSMR_V1",
+            root, self.args.dataset, "ContinualVSMR_V1", backbone_signature(self.model.backbone)["name"],
             "{}_seed{}".format(time.strftime("%Y%m%d_%H%M%S"), self.seed),
         )
         os.makedirs(self.save_dir, exist_ok=True)
@@ -94,10 +95,13 @@ class ContinualVSMRFSCILTrainer:
             "continual_kmeans_iterations", "continual_history_position_weight",
             "continual_history_relation_weight", "continual_feature_batch_size",
             "continual_eval_batch_size",
+            "continual_backbone", "continual_backbone_checkpoint",
         }
         active.update(k for k in vars(self.args) if k.startswith("continual_calibration"))
         self._write_json(os.path.join(self.save_dir, "config.json"),
-                         {k: v for k, v in vars(self.args).items() if k in active})
+                         dict({k: v for k, v in vars(self.args).items() if k in active},
+                              resolved_backbone=backbone_signature(self.model.backbone),
+                              pretraining=getattr(self.model.backbone, "pretraining", "ImageNet-21K")))
         print("[ContinualVSMR] output={}".format(self.save_dir))
 
     def _validate_config(self):
@@ -177,11 +181,12 @@ class ContinualVSMRFSCILTrainer:
             "lanczos": transforms.InterpolationMode.LANCZOS,
         }.get(str(backbone.input_interpolation).lower())
         if interpolation is None:
-            raise ValueError("Unsupported ViT interpolation: {}".format(backbone.input_interpolation))
-        resize = int(round(224.0 / float(backbone.input_crop_pct)))
+            raise ValueError("Unsupported backbone interpolation: {}".format(backbone.input_interpolation))
+        size = int(getattr(backbone, "input_size", 224))
+        resize = int(round(size / float(backbone.input_crop_pct)))
         return transforms.Compose([
             transforms.Resize(resize, interpolation=interpolation),
-            transforms.CenterCrop(224), transforms.ToTensor(),
+            transforms.CenterCrop(size), transforms.ToTensor(),
             transforms.Normalize(backbone.input_mean, backbone.input_std),
         ])
 
@@ -195,7 +200,7 @@ class ContinualVSMRFSCILTrainer:
 
     @torch.no_grad()
     def _extract(self, dataset, batch_size=None):
-        """Extract frozen ViT features into an indexed CPU FP16 staging cache."""
+        """Extract frozen visual features into an indexed CPU FP16 staging cache."""
         original = getattr(dataset, "transform", None)
         if original is None:
             raise RuntimeError("Dataset must expose a transform.")
@@ -208,7 +213,7 @@ class ContinualVSMRFSCILTrainer:
         started = time.time()
         self.model.eval()
         try:
-            for images, labels, indices in tqdm(loader, desc="Frozen ViT feature extraction"):
+            for images, labels, indices in tqdm(loader, desc="Frozen backbone feature extraction"):
                 cls, patches = self.model.backbone(images.to(self.device, non_blocking=True))
                 indices = indices.long().cpu()
                 if cls_cache is None:
@@ -359,6 +364,7 @@ class ContinualVSMRFSCILTrainer:
             raise RuntimeError("Cannot checkpoint an invalid Session relation matrix.")
         state = {
             "architecture": "ContinualVSMR-Prompt-V1.0",
+            "backbone": backbone_signature(self.model.backbone),
             "method": self._method_name(),
             "calibration": self._calibration_checkpoint(),
             "stage": int(stage),
@@ -617,6 +623,7 @@ class ContinualVSMRFSCILTrainer:
         )
         metrics["stage"] = "evaluation"
         metrics["method"] = self._method_name()
+        metrics["backbone"] = backbone_signature(self.model.backbone)
         self.confusion_matrices[session] = metrics.pop("confusion_matrix")
         self.session_records.append(metrics)
         self._log(metrics)
@@ -631,6 +638,13 @@ class ContinualVSMRFSCILTrainer:
         state = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
         if state.get("architecture") != "ContinualVSMR-Prompt-V1.0":
             raise RuntimeError("Checkpoint architecture is not Continual VSMR V1.0.")
+        expected_backbone = backbone_signature(self.model.backbone)
+        saved_backbone = state.get("backbone")
+        if saved_backbone is None:
+            if expected_backbone["name"] != "vit_b16":
+                raise RuntimeError("Legacy ViT checkpoint cannot load into ResNet-18.")
+        elif saved_backbone != expected_backbone:
+            raise RuntimeError("Checkpoint backbone/preprocessing differs from the current model.")
         calibration = state.get("calibration")
         if state.get("method") == "BCMPC-VSMR-V1.0" and calibration is None:
             raise RuntimeError("BCMPC checkpoint is missing its calibration state.")
@@ -729,6 +743,7 @@ class ContinualVSMRFSCILTrainer:
             "elapsed_minutes": float(elapsed / 60.0),
             "prototype_memory_bytes": self.memory.memory_bytes(),
             "prototype_tokens_per_class": self.num_tokens,
+            "backbone": backbone_signature(self.model.backbone),
             "timings": self.timings,
         })
         self._log(summary)

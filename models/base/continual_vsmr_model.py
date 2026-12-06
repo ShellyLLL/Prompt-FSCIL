@@ -1,4 +1,4 @@
-"""VSMR V1.0: frozen ViT, one shared Prompt, and Global-Context prototypes."""
+"""VSMR: frozen visual backbone, one shared Prompt and Global-Context prototypes."""
 import math
 
 import torch
@@ -6,6 +6,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from .vsmr_modules import FrozenViTBackbone
+from .continual_vsmr_backbones import FrozenResNet18Backbone
 
 
 class PromptGuidedVisualContext(nn.Module):
@@ -87,14 +88,23 @@ class GlobalContextFusion(nn.Module):
         return self.alpha * global_scores + (1.0 - self.alpha) * context_scores
 
 
-class ContinualVSMRViT(nn.Module):
-    """Frozen ViT-B/16 with shared Prompt mapping and Global-Context classifier."""
+class ContinualVSMR(nn.Module):
+    """Frozen backbone with shared Prompt mapping and Global-Context classifier."""
 
     def __init__(self, args, encoder=None):
         super().__init__()
         if bool(getattr(args, "scratch", False)):
-            raise ValueError("VSMR requires pretrained ImageNet-21K ViT-B/16.")
-        self.backbone = FrozenViTBackbone(pretrained=True, encoder=encoder)
+            raise ValueError("Continual VSMR requires a pretrained visual backbone.")
+        name = getattr(args, "continual_backbone", "vit_b16")
+        checkpoint = getattr(args, "continual_backbone_checkpoint", None)
+        if name == "resnet18":
+            self.backbone = FrozenResNet18Backbone(args.dataset, encoder, checkpoint)
+        elif name == "vit_b16":
+            if checkpoint:
+                raise ValueError("continual_backbone_checkpoint is a ResNet-18 option.")
+            self.backbone = FrozenViTBackbone(pretrained=True, encoder=encoder)
+        else:
+            raise ValueError("Unsupported Continual VSMR backbone: " + name)
         self.context = PromptGuidedVisualContext(
             embed_dim=self.backbone.embed_dim,
             temperature=float(getattr(args, "vsmr_prompt_temperature", 1.0)),
@@ -146,3 +156,7 @@ class ContinualVSMRViT(nn.Module):
             raise RuntimeError(
                 "Only context.shared_prompt may be trainable; got {}.".format(trainable)
             )
+
+
+# Preserve imports used by existing ViT callers and checkpoints.
+ContinualVSMRViT = ContinualVSMR

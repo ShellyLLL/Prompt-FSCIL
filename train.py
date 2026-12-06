@@ -23,6 +23,10 @@ def get_command_line_parser():
                         help='Session split root. Defaults to <dataroot>/index_list.')
     parser.add_argument('--vsmr_num_parts', type=int, default=6)
     # Continual VSMR V1.0: class-level multi-token memory and Prompt-only adaptation.
+    parser.add_argument('--continual_backbone', choices=['resnet18', 'vit_b16'], default='resnet18',
+                        help='Continual VSMR backbone; this branch defaults to frozen ImageNet-1K ResNet-18.')
+    parser.add_argument('--continual_backbone_checkpoint', default=None,
+                        help='Optional exact torchvision ResNet-18 state dict, including fc, for offline loading.')
     parser.add_argument('--continual_num_prototype_tokens', type=int, default=16)
     parser.add_argument('--continual_kmeans_iterations', type=int, default=10)
     parser.add_argument('--continual_prompt_lr', type=float, default=1e-4)
