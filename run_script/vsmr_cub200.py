@@ -14,10 +14,7 @@ INDEX_ROOT = os.path.abspath(os.path.expanduser(
 
 ARGS = [
     "--method", "continual_vsmr",
-    "--continual_vit_weights", "imagenet1k",
-    "-project", "base",
     "-dataset", "cub200",
-    "-vit",
     "-dataroot", DATA_ROOT,
     "--index_list_root", INDEX_ROOT,
     "-gpu", "0",
@@ -25,8 +22,6 @@ ARGS = [
     "-epochs_base", "50",
     "-epochs_new", "10",
     "-num_workers", "4",
-    "-test_batch_size", "64",
-    "--continual_num_prototype_tokens", "16",
     "--continual_kmeans_iterations", "10",
     "--continual_history_position_weight", "0.1",
     "--continual_history_relation_weight", "0.1",

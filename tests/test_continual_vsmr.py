@@ -66,24 +66,7 @@ class TestFrozenViTBackboneWeights(unittest.TestCase):
             "drop_path_rate": 0.0,
         }
 
-    def test_imagenet1k_selects_imagenet1k_finetuned_vit_b16(self):
-        encoder = self._encoder()
-        with patch(
-            "models.base.vsmr_modules.model_My.vit_base_patch16_224",
-            return_value=encoder,
-        ) as imagenet1k, patch(
-            "models.base.vsmr_modules.model_My.vit_base_patch16_224_in21k"
-        ) as imagenet21k:
-            backbone = FrozenViTBackbone(
-                pretrained=True, pretrained_weights="imagenet1k"
-            )
-
-        imagenet1k.assert_called_once_with(**self._factory_kwargs())
-        imagenet21k.assert_not_called()
-        self.assertEqual(backbone.pretrained_weights, "imagenet1k")
-        self.assertFalse(any(p.requires_grad for p in backbone.parameters()))
-
-    def test_default_keeps_existing_imagenet21k_weights(self):
+    def test_backbone_is_fixed_to_imagenet21k_weights(self):
         encoder = self._encoder()
         with patch(
             "models.base.vsmr_modules.model_My.vit_base_patch16_224"
@@ -96,6 +79,27 @@ class TestFrozenViTBackboneWeights(unittest.TestCase):
         imagenet21k.assert_called_once_with(**self._factory_kwargs())
         imagenet1k.assert_not_called()
         self.assertEqual(backbone.pretrained_weights, "imagenet21k")
+        self.assertFalse(any(p.requires_grad for p in backbone.parameters()))
+
+
+
+class TestContinualVSMRCLI(unittest.TestCase):
+    def test_cli_defaults_to_the_only_supported_architecture_and_fixed_backbone(self):
+        from train import get_command_line_parser
+
+        parser = get_command_line_parser()
+        args = parser.parse_args([])
+        options = {
+            option
+            for action in parser._actions
+            for option in action.option_strings
+        }
+        self.assertEqual(args.method, "continual_vsmr")
+        self.assertNotIn("--continual_vit_weights", options)
+        self.assertNotIn("--continual_num_prototype_tokens", options)
+        self.assertNotIn("-scratch", options)
+        self.assertNotIn("-vit", options)
+        self.assertNotIn("-clip", options)
 
 
 class TestSphericalKMeans(unittest.TestCase):
@@ -187,7 +191,7 @@ class TestVSMRMappingAndLosses(unittest.TestCase):
 
     def test_incremental_only_shared_prompt_trainable(self):
         model = ContinualVSMRViT(
-            SimpleNamespace(scratch=False, vsmr_prompt_temperature=1.0,
+            SimpleNamespace(vsmr_prompt_temperature=1.0,
                             continual_global_init=0.5),
             encoder=DummyViTEncoder(),
         )
@@ -221,9 +225,9 @@ class TestSyntheticBaseIncrementalArchitecture(unittest.TestCase):
     def test_class_memory_base_to_incremental_without_sample_replay(self):
         torch.manual_seed(11)
         args = SimpleNamespace(
-            scratch=False, vsmr_prompt_temperature=1.0, continual_global_init=0.5,
+            vsmr_prompt_temperature=1.0, continual_global_init=0.5,
             base_class=2, way=1, shot=4, epochs_base=1, epochs_new=1,
-            continual_num_prototype_tokens=16, continual_kmeans_iterations=3,
+            continual_kmeans_iterations=3,
             continual_feature_batch_size=4, continual_prompt_lr=1e-3,
             continual_prompt_weight_decay=0.0, vsmr_lr=1e-3,
             vsmr_weight_decay=0.0, continual_history_position_weight=0.1,

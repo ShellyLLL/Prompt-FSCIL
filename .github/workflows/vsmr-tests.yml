@@ -24,6 +24,11 @@ jobs:
       - name: Compile implementation
         run: |
           python -m py_compile train.py models/base/continual_vsmr.py models/base/continual_vsmr_calibration.py models/base/continual_vsmr_calibration_training.py models/base/continual_vsmr_metrics.py models/base/continual_vsmr_model.py models/base/continual_vsmr_trainer.py models/base/vsmr_modules.py models/base/vsmr_losses.py models/base/vsmr_resynthesis.py models/base/vsmr_diagnostics.py
+      - name: Test fixed ImageNet-21K backbone and focused CLI
+        run: |
+          cd tests
+          PYTHONPATH=.. python -m unittest test_continual_vsmr.TestFrozenViTBackboneWeights -v
+          PYTHONPATH=.. python -m unittest test_continual_vsmr.TestContinualVSMRCLI -v
       - name: Test shared Prompt and identical image/class mapping
         run: |
           cd tests

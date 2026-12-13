@@ -97,9 +97,12 @@ in persistent checkpoints.
 
 ## Configuration
 
+The frozen ImageNet-21K ViT-B/16 backbone and the 16-token class memory are
+fixed architectural choices, not runtime options. There is no ImageNet-1K
+selector, scratch initialization, or token-count override.
+
 | Option | Default | Meaning |
 |---|---:|---|
-| `continual_num_prototype_tokens` | 16 | Fixed class-memory token count |
 | `continual_kmeans_iterations` | 10 | Spherical K-means iterations |
 | `continual_prompt_lr` | 1e-4 | Incremental shared-Prompt learning rate |
 | `continual_prompt_weight_decay` | 1e-4 | Incremental Prompt weight decay |

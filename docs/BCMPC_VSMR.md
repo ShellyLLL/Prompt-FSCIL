@@ -1,10 +1,11 @@
 # Optional BCMPC calibration for Continual VSMR
 
 This implementation extends `--method continual_vsmr`, the single shared
-Prompt / class-token-memory architecture. It does not use the older VSMR
-trainer's semantic decomposition or feature replay mechanisms. The feature is
-disabled by default. The existing Base loss and incremental position/relation
-losses are unchanged.
+Prompt / class-token-memory architecture with a frozen ImageNet-21K
+pretrained ViT-B/16. The backbone is fixed and is not selectable at runtime.
+It does not use the older VSMR trainer's semantic decomposition or feature
+replay mechanisms. Calibration is disabled by default. The existing Base
+loss and incremental position/relation losses are unchanged.
 
 ## Training and memory lifecycle
 

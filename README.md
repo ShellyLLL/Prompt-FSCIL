@@ -1,39 +1,39 @@
-# PCAS-Prompt: Visual Semantic FSCIL Research Repository
+# Continual VSMR-Prompt for FSCIL
 
-The default \`--method vsmr\` is the visual semantic decomposition and prototype
-reconstruction method documented in [README_VSMR.md](README_VSMR.md). Other
-methods remain selectable as explicit research baselines.
+This branch uses **Continual VSMR-Prompt V1.0** as its only supported experiment
+entry point. The default and only backbone is a frozen **ImageNet-21K
+pretrained ViT-B/16** (224 input resolution, 768-dimensional features).
 
-## Continual VSMR-Prompt V1.0
+The architecture consists of:
 
-The separate \`--method continual_vsmr\` implementation on
-\`feature/continual-vsmr-peft\` uses a frozen ImageNet-21K ViT-B/16, one shared
-visual Prompt, common Q/K/V mapping for image and class tokens, Global-Context
-prototype classification, 16 weighted Spherical K-means tokens per class,
-Prompt-only incremental updates, and historical prototype position/relation
-constraints.
+- One shared visual Prompt and common Q/K/V mapping for image Patch tokens and
+  class-memory tokens.
+- A Global branch and a Context branch with exactly 16 weighted Spherical
+  K-means tokens per class.
+- Global-Context cosine-score fusion.
+- Base-session optimization followed by Prompt-only incremental adaptation.
+- Historical prototype position and Session-level relation constraints.
+- Optional BCMPC channel-wise calibration of novel class prototypes.
 
-Persistent memory is class-level aggregated visual tokens only. It does not
-retain or replay historical individual image features.
+The backbone is fixed in code. There is no ImageNet-1K selector, scratch
+initialization option, or runtime backbone switch. The class-memory size is
+also fixed at 16 tokens per class and is not a CLI parameter.
 
-Optional BCMPC calibration is available with `--method continual_vsmr
---continual_calibration`. It learns a frozen shared channel transform from
-class-disjoint Base episodes and calibrates each novel class's tokens once at
-birth. See [the BCMPC protocol and run guide](docs/BCMPC_VSMR.md) for independent
-Support/Reference/Query splits, validation selection, checkpoints and ablations.
-The default run remains the original Continual VSMR baseline.
+Persistent class memory stores aggregate class-level tokens, not historical
+individual image features. The full protocol and implementation contract are
+described in [README_CONTINUAL_VSMR_V2.md](README_CONTINUAL_VSMR_V2.md).
+Optional BCMPC calibration is documented in
+[docs/BCMPC_VSMR.md](docs/BCMPC_VSMR.md).
 
-See [README_CONTINUAL_VSMR_V2.md](README_CONTINUAL_VSMR_V2.md) for the
-V1.0 architecture, training protocol, configuration, and mandatory
-architecture acceptance gate. Despite the historical filename, the document
-describes V1.0 only.
+## Run
 
-## Run the Continual VSMR implementation
-
-Do not start a real dataset run until the architecture tests pass and code
-review confirms the unified implementation.
+Set \`FSCIL_DATA_ROOT\` and, if needed, \`FSCIL_INDEX_LIST_ROOT\`, then run:
 
 \`\`\`bash
-python -m py_compile train.py models/base/continual_vsmr.py models/base/continual_vsmr_model.py models/base/continual_vsmr_trainer.py
-python -m unittest discover -s tests -p 'test_*vsmr*.py' -v
+python -m py_compile train.py models/base/continual_vsmr.py models/base/continual_vsmr_calibration.py models/base/continual_vsmr_calibration_training.py models/base/continual_vsmr_metrics.py models/base/continual_vsmr_model.py models/base/continual_vsmr_trainer.py models/base/vsmr_modules.py
+python -m unittest discover -s tests -p 'test_continual_vsmr*.py' -v
+python run_script/vsmr_cub200.py
 \`\`\`
+
+The entry point exposes only parameters used by Continual VSMR-Prompt V1.0,
+the optional BCMPC stage, the FSCIL dataset protocol, and runtime control.

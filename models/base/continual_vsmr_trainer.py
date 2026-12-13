@@ -51,14 +51,19 @@ class IndexedDataset(Dataset):
 
 class ContinualVSMRFSCILTrainer:
     def __init__(self, args):
+        # The data utilities use these legacy switches internally; they are
+        # fixed here and are not exposed as experiment-time architecture options.
         args.vit = True
+        args.clip = False
+        args.batch_size_base = int(getattr(args, "continual_feature_batch_size", 128))
+        args.batch_size_new = 0
+        args.test_batch_size = int(getattr(args, "continual_eval_batch_size", 128))
         self.args = set_up_datasets(args)
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         self.seed = max(0, int(getattr(args, "seed", 1)))
         self._seed_everything(self.seed)
-        self.num_tokens = int(getattr(args, "continual_num_prototype_tokens", 16))
-        if self.num_tokens != 16:
-            raise ValueError("The frozen VSMR V1.0 architecture uses exactly 16 tokens/class.")
+        # V1.0 fixes the class-memory size at 16 tokens per class.
+        self.num_tokens = 16
         self.kmeans_iterations = int(getattr(args, "continual_kmeans_iterations", 10))
         self.logit_scale = float(getattr(args, "vsmr_logit_scale", 16.0))
         self._validate_config()
@@ -85,13 +90,12 @@ class ContinualVSMRFSCILTrainer:
         os.makedirs(self.save_dir, exist_ok=True)
         self.metrics_path = os.path.join(self.save_dir, "metrics.jsonl")
         active = {
-            "method", "project", "dataset", "dataroot", "index_list_root",
+            "method", "dataset", "dataroot", "index_list_root",
             "base_class", "way", "shot", "sessions", "seed", "gpu",
-            "epochs_base", "epochs_new", "num_workers", "test_batch_size", "out",
-            "continual_vit_weights", "vsmr_prompt_temperature", "vsmr_logit_scale", "vsmr_lr",
+            "epochs_base", "epochs_new", "num_workers", "out",
+            "vsmr_prompt_temperature", "vsmr_logit_scale", "vsmr_lr",
             "vsmr_weight_decay", "continual_prompt_lr", "continual_prompt_weight_decay",
-            "continual_global_init", "continual_num_prototype_tokens",
-            "continual_kmeans_iterations", "continual_history_position_weight",
+            "continual_global_init", "continual_kmeans_iterations", "continual_history_position_weight",
             "continual_history_relation_weight", "continual_feature_batch_size",
             "continual_eval_batch_size",
         }
@@ -632,6 +636,8 @@ class ContinualVSMRFSCILTrainer:
         state = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
         if state.get("architecture") != "ContinualVSMR-Prompt-V1.0":
             raise RuntimeError("Checkpoint architecture is not Continual VSMR V1.0.")
+        if state.get("backbone_pretrained_weights", "imagenet21k") != "imagenet21k":
+            raise RuntimeError("Checkpoint backbone must be frozen ImageNet-21K ViT-B/16.")
         calibration = state.get("calibration")
         if state.get("method") == "BCMPC-VSMR-V1.0" and calibration is None:
             raise RuntimeError("BCMPC checkpoint is missing its calibration state.")

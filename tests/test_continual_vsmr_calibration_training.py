@@ -37,9 +37,9 @@ def make_trainer(directory, enabled=True):
     settings = {"continual_calibration_" + k: v for k, v in config().__dict__.items()
                 if k != "shots"}
     args = SimpleNamespace(
-        scratch=False, vsmr_prompt_temperature=1.0, continual_global_init=0.5,
+        vsmr_prompt_temperature=1.0, continual_global_init=0.5,
         base_class=4, way=1, shot=2, epochs_base=1, epochs_new=1,
-        continual_num_prototype_tokens=16, continual_kmeans_iterations=2,
+        continual_kmeans_iterations=2,
         continual_feature_batch_size=8, continual_prompt_lr=1e-3,
         continual_prompt_weight_decay=0.0, vsmr_lr=1e-3, vsmr_weight_decay=0.0,
         continual_history_position_weight=0.1, continual_history_relation_weight=0.1,
