@@ -100,8 +100,10 @@ class ContinualVSMRFSCILTrainer:
             "continual_eval_batch_size",
         }
         active.update(k for k in vars(self.args) if k.startswith("continual_calibration"))
-        self._write_json(os.path.join(self.save_dir, "config.json"),
-                         {k: v for k, v in vars(self.args).items() if k in active})
+        config = {k: v for k, v in vars(self.args).items() if k in active}
+        config["backbone_pretrained_weights"] = self.model.backbone.pretrained_weights
+        config["prototype_tokens_per_class"] = self.num_tokens
+        self._write_json(os.path.join(self.save_dir, "config.json"), config)
         print("[ContinualVSMR] output={}".format(self.save_dir))
 
     def _validate_config(self):

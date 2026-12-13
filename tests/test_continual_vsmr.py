@@ -289,6 +289,7 @@ class TestSyntheticBaseIncrementalArchitecture(unittest.TestCase):
                 map_location="cpu", weights_only=False,
             )
             self.assertEqual(checkpoint["architecture"], "ContinualVSMR-Prompt-V1.0")
+            self.assertEqual(checkpoint["backbone_pretrained_weights"], "imagenet21k")
             self.assertEqual(checkpoint["class_prototype_memory"]["features"].shape, (3, 16, 8))
             self.assertNotIn("feature_memory", checkpoint)
 
@@ -300,6 +301,16 @@ class TestSyntheticBaseIncrementalArchitecture(unittest.TestCase):
             self.assertEqual(restored.classes, [0, 1, 2])
             self.assertEqual(restored.memory.class_ids, [0, 1, 2])
             self.assertEqual(restored.reference_relation_classes, [0, 1, 2])
+
+            wrong_backbone_path = directory + "/wrong_backbone.pth"
+            wrong_backbone = torch.load(
+                directory + "/continual_vsmr_S1.pth",
+                map_location="cpu", weights_only=False,
+            )
+            wrong_backbone["backbone_pretrained_weights"] = "imagenet1k"
+            torch.save(wrong_backbone, wrong_backbone_path)
+            with self.assertRaisesRegex(RuntimeError, "ImageNet-21K"):
+                restored.load_checkpoint(wrong_backbone_path)
 
 
 if __name__ == "__main__":

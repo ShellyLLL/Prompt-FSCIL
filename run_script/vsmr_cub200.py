@@ -27,7 +27,7 @@ ARGS = [
     "--continual_history_relation_weight", "0.1",
     "--continual_feature_batch_size", "128",
     "--continual_eval_batch_size", "128",
-    "-out", "VSMR",
+    "-out", "ContinualVSMR_ImageNet21K",
 ]
 
 if __name__ == "__main__":

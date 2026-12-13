@@ -27,13 +27,13 @@ Optional BCMPC calibration is documented in
 
 ## Run
 
-Set \`FSCIL_DATA_ROOT\` and, if needed, \`FSCIL_INDEX_LIST_ROOT\`, then run:
+Set `FSCIL_DATA_ROOT` and, if needed, `FSCIL_INDEX_LIST_ROOT`, then run:
 
-\`\`\`bash
+```bash
 python -m py_compile train.py models/base/continual_vsmr.py models/base/continual_vsmr_calibration.py models/base/continual_vsmr_calibration_training.py models/base/continual_vsmr_metrics.py models/base/continual_vsmr_model.py models/base/continual_vsmr_trainer.py models/base/vsmr_modules.py
 python -m unittest discover -s tests -p 'test_continual_vsmr*.py' -v
 python run_script/vsmr_cub200.py
-\`\`\`
+```
 
 The entry point exposes only parameters used by Continual VSMR-Prompt V1.0,
 the optional BCMPC stage, the FSCIL dataset protocol, and runtime control.

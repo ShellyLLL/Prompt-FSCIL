@@ -5,7 +5,7 @@ implementation contract for the current branch.
 
 Use [README_CONTINUAL_VSMR_V2.md](../README_CONTINUAL_VSMR_V2.md) as the
 canonical architecture and experiment specification. The current
-\`feature/continual-vsmr-peft\` implementation uses a frozen ImageNet-21K
+`feature/continual-vsmr-peft` implementation uses a frozen ImageNet-21K
 ViT-B/16, one shared visual Prompt, Global-Context prototype classification,
 a fixed 16-token class memory, Prompt-only incremental adaptation, and
 historical prototype position/relation constraints.
