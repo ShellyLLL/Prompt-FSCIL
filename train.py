@@ -42,7 +42,8 @@ def get_command_line_parser():
     parser.add_argument("--vsmr_weight_decay", type=float, default=1e-4)
     parser.add_argument("--vsmr_logit_scale", type=float, default=16.0)
 
-    # Fixed 16-token class memory; only clustering iterations are configurable.
+    # Configurable class memory; one capacity across all stages.
+    parser.add_argument("--continual_num_tokens", type=int, default=16)
     parser.add_argument("--continual_kmeans_iterations", type=int, default=10)
     parser.add_argument("--continual_prompt_lr", type=float, default=1e-4)
     parser.add_argument("--continual_prompt_weight_decay", type=float, default=1e-4)
@@ -60,7 +61,8 @@ def get_command_line_parser():
     )
     parser.add_argument("--continual_calibration_reference_shots", type=int, default=10)
     parser.add_argument("--continual_calibration_query_shots", type=int, default=15)
-    parser.add_argument("--continual_calibration_way", type=int, default=5)
+    parser.add_argument("--continual_calibration_way", type=int, default=None,
+                        help="Defaults to the real incremental way after dataset setup.")
     parser.add_argument("--continual_calibration_old_way", type=int, default=5)
     parser.add_argument("--continual_calibration_episodes", type=int, default=200)
     parser.add_argument("--continual_calibration_validation_episodes", type=int, default=10)
@@ -73,9 +75,11 @@ def get_command_line_parser():
     parser.add_argument("--continual_calibration_prior_weight", type=float, default=1e-3)
     parser.add_argument(
         "--continual_calibration_prior",
-        choices=["identity", "eb"],
-        default="identity",
+        choices=["identity", "eb", "none"],
+        default="eb",
     )
+    parser.add_argument("--continual_calibration_variance_mode", choices=["additive", "clamp"], default="additive")
+    parser.add_argument("--continual_calibration_variance_eps", type=float, default=1e-5)
     parser.add_argument("--continual_calibration_log_scale_limit", type=float, default=1.5)
 
     # Reproducibility and runtime.

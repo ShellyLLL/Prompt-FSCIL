@@ -1,4 +1,6 @@
 """Trainer for the frozen-backbone, class-memory VSMR V1.0 architecture."""
+import csv
+from dataclasses import asdict
 import json
 import os
 import random
@@ -21,9 +23,9 @@ from .continual_vsmr import (
     prototype_relation_loss,
 )
 from .continual_vsmr_model import ContinualVSMRViT
-from .continual_vsmr_calibration import ChannelWisePrototypeCalibrator
+from .continual_vsmr_calibration import ChannelWisePrototypeCalibrator, weighted_token_moments
 from .continual_vsmr_calibration_training import (
-    CalibrationConfig, fit_prototype_calibrator, split_calibration_classes,
+    CalibrationConfig, fit_prototype_calibrator, split_calibration_classes, validate_patch_capacity,
 )
 from .continual_vsmr_metrics import (
     evaluate_session_predictions, summarize_session_metrics,
@@ -62,8 +64,7 @@ class ContinualVSMRFSCILTrainer:
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         self.seed = max(0, int(getattr(args, "seed", 1)))
         self._seed_everything(self.seed)
-        # V1.0 fixes the class-memory size at 16 tokens per class.
-        self.num_tokens = 16
+        self.num_tokens = int(getattr(args, "continual_num_tokens", 16))
         self.kmeans_iterations = int(getattr(args, "continual_kmeans_iterations", 10))
         self.logit_scale = float(getattr(args, "vsmr_logit_scale", 16.0))
         self._validate_config()
@@ -97,18 +98,24 @@ class ContinualVSMRFSCILTrainer:
             "vsmr_weight_decay", "continual_prompt_lr", "continual_prompt_weight_decay",
             "continual_global_init", "continual_kmeans_iterations", "continual_history_position_weight",
             "continual_history_relation_weight", "continual_feature_batch_size",
-            "continual_eval_batch_size",
+            "continual_eval_batch_size", "continual_num_tokens",
         }
         active.update(k for k in vars(self.args) if k.startswith("continual_calibration"))
         config = {k: v for k, v in vars(self.args).items() if k in active}
         config["backbone_pretrained_weights"] = self.model.backbone.pretrained_weights
         config["prototype_tokens_per_class"] = self.num_tokens
+        config["implementation_version"] = "1.1"
+        config["seed"] = self.seed
+        config["calibration_enabled"] = bool(getattr(self.args, "continual_calibration", False))
+        config["calibration_config"] = (asdict(CalibrationConfig.from_args(self.args))
+                                        if config["calibration_enabled"] else None)
+        self.experiment_config = config
         self._write_json(os.path.join(self.save_dir, "config.json"), config)
         print("[ContinualVSMR] output={}".format(self.save_dir))
 
     def _validate_config(self):
         if bool(getattr(self.args, "continual_calibration", False)):
-            CalibrationConfig.from_args(self.args).validate()
+            CalibrationConfig.from_args(self.args).validate(self.num_tokens)
         positive = {
             "epochs_base": int(self.args.epochs_base),
             "epochs_new": int(self.args.epochs_new),
@@ -119,6 +126,7 @@ class ContinualVSMRFSCILTrainer:
                 self.args, "continual_eval_batch_size", 128
             )),
             "continual_kmeans_iterations": self.kmeans_iterations,
+            "continual_num_tokens": self.num_tokens,
         }
         invalid = {key: value for key, value in positive.items() if value < 1}
         if invalid:
@@ -170,6 +178,7 @@ class ContinualVSMRFSCILTrainer:
             json.dump(value, handle, ensure_ascii=False, indent=2, default=str)
 
     def _log(self, record):
+        record = dict(record, implementation_version="1.1")
         with open(self.metrics_path, "a") as handle:
             handle.write(json.dumps(record, ensure_ascii=False) + "\n")
         print("[ContinualVSMR] " + json.dumps(record, ensure_ascii=False, sort_keys=True))
@@ -235,7 +244,7 @@ class ContinualVSMRFSCILTrainer:
         )
         return {"cls": cls_cache, "patches": patch_cache, "labels": labels_cache}
 
-    def _class_tokens(self, patches, labels, classes):
+    def _class_tokens(self, patches, labels, classes, *, base_token_means=None):
         memory = ClassPrototypeMemory(self.num_tokens)
         for class_id in classes:
             selected = patches[labels == int(class_id)].reshape(-1, patches.shape[-1])
@@ -248,6 +257,8 @@ class ContinualVSMRFSCILTrainer:
                 selected, self.num_tokens, self.kmeans_iterations,
                 seed=self.seed + int(class_id), device=self.device,
             )
+            if base_token_means is not None:
+                base_token_means[int(class_id)] = weighted_token_moments(centres[None], weights)[0][0]
             memory.add_class(class_id, centres, weights)
         return memory
 
@@ -268,8 +279,9 @@ class ContinualVSMRFSCILTrainer:
     def _global_bank(self, classes):
         return torch.stack([self.global_prototypes[int(c)] for c in classes]).to(self.device)
 
-    def _scores(self, global_features, context_features, classes, context_prototypes):
-        global_bank = self._global_bank(classes)
+    def _scores(self, global_features, context_features, classes, context_prototypes, *, global_bank=None):
+        if global_bank is None:
+            global_bank = self._global_bank(classes)
         global_scores = F.normalize(global_features, dim=-1) @ global_bank.t()
         context_scores = F.normalize(context_features, dim=-1) @ context_prototypes.t()
         return self.model.fusion(
@@ -289,18 +301,28 @@ class ContinualVSMRFSCILTrainer:
         return ("BCMPC-VSMR-V1.0" if getattr(self, "calibrator", None) is not None
                 else "ContinualVSMR-Prompt-V1.0")
 
-    def _fit_calibration(self, cache):
+    def _fit_calibration(self, cache, base_token_means=None):
         started = time.time()
         self.calibrator, self.calibration_metadata = fit_prototype_calibrator(
             self.model, cache, CalibrationConfig.from_args(self.args),
             num_tokens=self.num_tokens, iterations=self.kmeans_iterations,
             seed=self.seed, device=self.device, logit_scale=self.logit_scale, log=self._log,
+            base_token_means=base_token_means,
+            query_batch_size=int(getattr(self.args, "continual_feature_batch_size", 128)),
         )
         self.calibration_metadata["base_classes"] = list(self.classes)
         self.calibrated_class_ids = []
         self.model.assert_incremental_parameter_contract()
         self.timings["calibration_training_seconds"] = time.time() - started
-        self._log(dict(stage="calibration_selected", **self.calibration_metadata))
+        metadata = self.calibration_metadata
+        self._write_json(os.path.join(self.save_dir, "calibration_diagnostics.json"), metadata)
+        channels = metadata["channels"]
+        with open(os.path.join(self.save_dir, "calibration_channels.csv"), "w", newline="") as handle:
+            writer = csv.writer(handle)
+            writer.writerow(["channel", *channels])
+            for i, row in enumerate(zip(*channels.values())):
+                writer.writerow([i, *row])
+        self._log(dict(stage="calibration_selected", **{k: v for k, v in metadata.items() if k != "channels"}))
 
     def _calibration_checkpoint(self):
         calibrator = getattr(self, "calibrator", None)
@@ -348,6 +370,7 @@ class ContinualVSMRFSCILTrainer:
             record[name + "_fused_accuracy"] = float((fused.argmax(-1) == targets).float().mean())
         self._log(record)
 
+    @torch.no_grad()
     def _save_checkpoint(self, filename, stage):
         context_classes, context_prototypes = self._context_prototypes()
         class_order = [int(value) for value in context_classes.tolist()]
@@ -364,6 +387,9 @@ class ContinualVSMRFSCILTrainer:
         ):
             raise RuntimeError("Cannot checkpoint an invalid Session relation matrix.")
         state = {
+            "checkpoint_schema_version": 2,
+            "implementation_version": "1.1",
+            "experiment_config": self._checkpoint_experiment_config(),
             "architecture": "ContinualVSMR-Prompt-V1.0",
             "method": self._method_name(),
             "backbone_pretrained_weights": self.model.backbone.pretrained_weights,
@@ -382,8 +408,40 @@ class ContinualVSMRFSCILTrainer:
         }
         torch.save(state, os.path.join(self.save_dir, filename))
 
+    def _checkpoint_experiment_config(self):
+        config = dict(getattr(self, "experiment_config", {}))
+        for key in ("dataset", "base_class", "way", "shot", "sessions", "epochs_base", "epochs_new"):
+            if hasattr(self.args, key):
+                config[key] = getattr(self.args, key)
+        config.update(seed=self.seed, prototype_tokens_per_class=self.num_tokens,
+                      kmeans_iterations=self.kmeans_iterations, implementation_version="1.1",
+                      calibration_enabled=self.calibrator is not None if hasattr(self, "calibrator") else False,
+                      calibration_config=getattr(self, "calibration_metadata", {}).get("config"))
+        config["continual_num_tokens"] = self.num_tokens
+        config["continual_calibration"] = config["calibration_enabled"]
+        if config["calibration_config"] is not None:
+            for key, value in config["calibration_config"].items():
+                if key != "shots":
+                    config["continual_calibration_" + key] = value
+        return config
+
     def _train_base(self, trainset):
         started = time.time()
+        expected = list(range(int(self.args.base_class)))
+        enabled = bool(getattr(self.args, "continual_calibration", False))
+        config = CalibrationConfig.from_args(self.args) if enabled else None
+        # Cheap metadata preflight before expensive frozen backbone extraction.
+        targets = getattr(trainset, "targets", None)
+        if targets is not None:
+            labels = torch.as_tensor(targets, dtype=torch.long)
+            if labels.ndim != 1 or sorted(torch.unique(labels).tolist()) != expected:
+                raise RuntimeError("Base labels must be contiguous [0,base_class).")
+            if enabled:
+                split_calibration_classes(labels, config, self.seed)
+            counts = torch.bincount(labels)
+            self._log({"stage": "base_preflight", "min_images_per_class": int(counts.min()),
+                       "max_images_per_class": int(counts.max()), "mean_images_per_class": float(counts.float().mean()),
+                       "required_images_per_class": (config.shots + config.reference_shots + config.query_shots) if enabled else None})
         cache = self._extract(trainset)
         labels = cache["labels"]
         expected = list(range(int(self.args.base_class)))
@@ -392,8 +450,12 @@ class ContinualVSMRFSCILTrainer:
             raise RuntimeError("Base labels must be contiguous [0,base_class); got {}.".format(observed))
         if bool(getattr(self.args, "continual_calibration", False)):
             # Fail before expensive Base optimization if independent episodes are impossible.
-            split_calibration_classes(labels, CalibrationConfig.from_args(self.args), self.seed)
-        self.memory = self._class_tokens(cache["patches"], labels, expected)
+            split_calibration_classes(labels, config, self.seed)
+            validate_patch_capacity(cache, config, self.num_tokens)
+        if self.num_tokens > int(self.args.shot) * cache["patches"].shape[1]:
+            raise ValueError("Prototype count M exceeds real K-shot Patch capacity.")
+        base_token_means = {} if enabled else None
+        self.memory = self._class_tokens(cache["patches"], labels, expected, base_token_means=base_token_means)
         params = [p for p in self.model.parameters() if p.requires_grad]
         optimizer = torch.optim.AdamW(
             params, lr=float(getattr(self.args, "vsmr_lr", 2e-4)),
@@ -457,8 +519,9 @@ class ContinualVSMRFSCILTrainer:
             self.global_prototypes = self._global_prototypes_from_features(cls, labels_device, expected)
             self._build_birth_and_relation_state()
         if bool(getattr(self.args, "continual_calibration", False)):
-            self._fit_calibration(cache)
-        del cache
+            self._fit_calibration(cache, base_token_means)
+        del cache, base_token_means
+        self.timings["base_training_seconds_including_calibration"] = time.time() - started
         self._save_checkpoint("continual_vsmr_base.pth", 0)
         self._log({
             "stage": "base_memory", "classes": len(self.memory),
@@ -529,18 +592,24 @@ class ContinualVSMRFSCILTrainer:
         patches_device = cache["patches"].to(self.device, dtype=torch.float32)
         targets = torch.tensor([all_classes.index(int(y)) for y in labels_device.tolist()],
                                device=self.device, dtype=torch.long)
+        # Only Prompt changes; K/V projections and Global features are fixed for this Session.
+        with torch.no_grad():
+            tokens, token_weights, context_classes = self.memory.tensors(self.device)
+            if context_classes.tolist() != all_classes:
+                raise RuntimeError("Context prototype class order is invalid.")
+            class_keys, class_values = self.model.context.project_tokens(tokens)
+            query_keys, query_values = self.model.context.project_tokens(patches_device)
+            global_features = self.model.context.global_features(cls_device)
+            global_bank = self._global_bank(all_classes)
+            del tokens, patches_device
         for epoch in range(int(self.args.epochs_new)):
             self.model.train()
             optimizer.zero_grad(set_to_none=True)
-            # New K-shot queries; all seen class-level prototypes are candidates.
-            output = self.model.forward_features(cls_device, patches_device)
-            context_classes, context_prototypes = self._context_prototypes()
-            if [int(c) for c in context_classes.tolist()] != all_classes:
-                raise RuntimeError("Context prototype class order is invalid.")
-            scores = self._scores(
-                output["global_features"], output["context_features"],
-                all_classes, context_prototypes,
-            )
+            # Recompute attention with the current Prompt; never cache Prompt-dependent prototypes.
+            context_features, _ = self.model.context.aggregate(query_keys, query_values)
+            context_prototypes, _ = self.model.context.aggregate(class_keys, class_values, token_weights)
+            scores = self._scores(global_features, context_features, all_classes,
+                                  context_prototypes, global_bank=global_bank)
             classification = F.cross_entropy(scores, targets)
             current_old = context_prototypes[:len(old_classes)]
             position = prototype_position_loss(current_old, old_birth)
@@ -565,6 +634,7 @@ class ContinualVSMRFSCILTrainer:
                 "prototype_relation": float(relation.detach()),
                 "prompt_norm": float(prompt.detach().norm()),
             })
+        del class_keys, class_values, query_keys, query_values, token_weights
         with torch.no_grad():
             classes, prototypes = self._context_prototypes()
             if [int(c) for c in classes.tolist()] != all_classes:
@@ -578,10 +648,10 @@ class ContinualVSMRFSCILTrainer:
             self._log_calibration_support_effect(cache, raw_new_tokens, new_weights,
                                                  new_ids, session, "after_prompt_update")
         del cache
-        self._save_checkpoint("continual_vsmr_S{}.pth".format(session), session)
         self.timings["incremental_training_seconds"] = (
             self.timings.get("incremental_training_seconds", 0.0) + time.time() - started
         )
+        self._save_checkpoint("continual_vsmr_S{}.pth".format(session), session)
         self._log({
             "stage": "memory_update", "session": session,
             "seen_classes": len(self.classes), "prototype_memory_bytes": self.memory.memory_bytes(),
@@ -590,6 +660,9 @@ class ContinualVSMRFSCILTrainer:
 
     @torch.no_grad()
     def _evaluate(self, testset, session):
+        if self.device.type == "cuda":
+            torch.cuda.synchronize(self.device)
+        started = time.perf_counter()
         original = getattr(testset, "transform", None)
         if original is None:
             raise RuntimeError("Test dataset must expose a transform.")
@@ -598,6 +671,8 @@ class ContinualVSMRFSCILTrainer:
             testset, int(getattr(self.args, "continual_eval_batch_size", 128))
         )
         classes, context_prototypes = self._context_prototypes()
+        class_list = classes.tolist()
+        global_bank = self._global_bank(class_list)
         predictions, labels_all = [], []
         self.model.eval()
         try:
@@ -606,7 +681,7 @@ class ContinualVSMRFSCILTrainer:
                 output = self.model.forward_features(cls, patches)
                 scores = self._scores(
                     output["global_features"], output["context_features"],
-                    [int(c) for c in classes.tolist()], context_prototypes,
+                    class_list, context_prototypes, global_bank=global_bank,
                 )
                 predictions.append(scores.argmax(-1).cpu())
                 labels_all.append(torch.as_tensor(labels, dtype=torch.long).cpu())
@@ -622,8 +697,16 @@ class ContinualVSMRFSCILTrainer:
         metrics = evaluate_session_predictions(
             labels, predictions, int(self.args.base_class), seen, session, int(self.args.way)
         )
+        if self.device.type == "cuda":
+            torch.cuda.synchronize(self.device)
+        elapsed = time.perf_counter() - started
+        metrics["evaluation_seconds"] = elapsed
+        metrics["evaluated_images"] = int(sum(len(x) for x in labels_all))
+        metrics["evaluation_images_per_second"] = metrics["evaluated_images"] / max(elapsed, 1e-12)
+        self.timings["evaluation_seconds"] = self.timings.get("evaluation_seconds", 0.0) + elapsed
         metrics["stage"] = "evaluation"
         metrics["method"] = self._method_name()
+        metrics["implementation_version"] = "1.1"
         self.confusion_matrices[session] = metrics.pop("confusion_matrix")
         self.session_records.append(metrics)
         self._log(metrics)
@@ -640,6 +723,20 @@ class ContinualVSMRFSCILTrainer:
             raise RuntimeError("Checkpoint architecture is not Continual VSMR V1.0.")
         if state.get("backbone_pretrained_weights", "imagenet21k") != "imagenet21k":
             raise RuntimeError("Checkpoint backbone must be frozen ImageNet-21K ViT-B/16.")
+        schema = state.get("checkpoint_schema_version", 1)
+        if schema not in (1, 2):
+            raise RuntimeError("Unsupported checkpoint schema.")
+        self.num_tokens = self.memory.num_tokens
+        args = getattr(self, "args", None)
+        if int(state["class_prototype_memory"]["num_tokens"]) != self.num_tokens:
+            raise ValueError("Checkpoint prototype-token count differs from configured M.")
+        saved_config = state.get("experiment_config", {})
+        if schema == 2:
+            if saved_config.get("prototype_tokens_per_class") != self.num_tokens:
+                raise RuntimeError("Checkpoint experiment configuration disagrees with memory M.")
+            for key in ("dataset", "base_class", "way", "shot", "sessions"):
+                if key in saved_config and hasattr(args, key) and saved_config[key] != getattr(args, key):
+                    raise ValueError("Checkpoint task configuration mismatch: " + key)
         calibration = state.get("calibration")
         if state.get("method") == "BCMPC-VSMR-V1.0" and calibration is None:
             raise RuntimeError("BCMPC checkpoint is missing its calibration state.")
@@ -647,11 +744,25 @@ class ContinualVSMRFSCILTrainer:
         self.calibration_metadata = {}
         self.calibrated_class_ids = []
         if calibration is not None:
-            metadata = calibration["metadata"]
-            if metadata.get("version") != 1:
+            metadata = dict(calibration["metadata"])
+            if metadata.get("version") not in (1, 2):
                 raise RuntimeError("Unsupported BCMPC checkpoint version.")
-            config = CalibrationConfig(**metadata["config"])
-            config.validate()
+            values = dict(metadata["config"])
+            if metadata["version"] == 1:
+                values.setdefault("prior", "identity")
+                values.setdefault("variance_mode", "clamp")
+                values.setdefault("variance_eps", 1e-5)
+            elif not {"prior", "variance_mode", "variance_eps"} <= values.keys():
+                raise RuntimeError("Missing V1.1 calibration configuration.")
+            config = CalibrationConfig(**values)
+            config.validate(self.num_tokens)
+            if metadata.get("num_tokens", self.num_tokens) != self.num_tokens:
+                raise RuntimeError("Checkpoint calibration M mismatch.")
+            if schema == 2 and saved_config.get("calibration_config") != asdict(config):
+                raise RuntimeError("Checkpoint calibration configuration disagrees with metadata.")
+            metadata["config"] = asdict(config)
+            metadata["num_tokens"] = self.num_tokens
+            metadata["effective_prior_weight"] = config.effective_prior_weight
             self.calibrator = ChannelWisePrototypeCalibrator(
                 self.model.backbone.embed_dim, config.log_scale_limit,
             ).to(self.device)
@@ -669,6 +780,22 @@ class ContinualVSMRFSCILTrainer:
                 train_classes | validation_classes != set(metadata["base_classes"])
             ):
                 raise RuntimeError("Checkpoint calibration class split is invalid.")
+        if schema == 2 and bool(saved_config.get("calibration_enabled")) != (calibration is not None):
+            raise RuntimeError("Checkpoint calibration enabled flag is inconsistent.")
+        # Saved strategy is authoritative for restored state; no refitting/recalibration.
+        if args is not None:
+            args.continual_calibration = calibration is not None
+            if calibration is not None:
+                for key, value in self.calibration_metadata["config"].items():
+                    if key != "shots":
+                        setattr(args, "continual_calibration_" + key, value)
+        if saved_config:
+            self.experiment_config = dict(saved_config)
+            self.seed = int(saved_config["seed"])
+            self.kmeans_iterations = int(saved_config["kmeans_iterations"])
+            if args is not None:
+                args.seed = self.seed
+                args.continual_kmeans_iterations = self.kmeans_iterations
         self.model.load_state_dict(state["model"], strict=True)
         self.memory.load_state_dict(state["class_prototype_memory"])
         self.global_prototypes = {
@@ -734,7 +861,7 @@ class ContinualVSMRFSCILTrainer:
             raise RuntimeError("Refusing to report incomplete S0..ST metrics.")
         summary = summarize_session_metrics(self.session_records)
         summary.update({
-            "stage": "summary", "method": self._method_name(),
+            "stage": "summary", "method": self._method_name(), "implementation_version": "1.1",
             "elapsed_minutes": float(elapsed / 60.0),
             "prototype_memory_bytes": self.memory.memory_bytes(),
             "prototype_tokens_per_class": self.num_tokens,

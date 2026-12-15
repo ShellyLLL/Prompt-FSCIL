@@ -1,4 +1,4 @@
-"""CUB-200 launcher for Continual VSMR-Prompt V1.0."""
+"""CUB-200 baseline launcher for Continual VSMR-Prompt V1.1 (no calibration)."""
 import os
 import subprocess
 import sys

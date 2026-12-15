@@ -6,6 +6,7 @@ Support / Reference / Query image indices never overlap within an episode.
 """
 from dataclasses import asdict, dataclass
 import math
+import time
 
 import torch
 import torch.nn.functional as F
@@ -13,7 +14,7 @@ import torch.nn.functional as F
 from .continual_vsmr import spherical_kmeans
 from .continual_vsmr_calibration import (
     ChannelWisePrototypeCalibrator, empirical_bayes_channel_prior,
-    prototype_moment_losses, weighted_token_moments,
+    moment_losses_from_stats, weighted_token_moments,
 )
 
 
@@ -33,7 +34,9 @@ class CalibrationConfig:
     variance_weight: float = 0.1
     query_weight: float = 1.0
     prior_weight: float = 1e-3
-    prior: str = "identity"
+    prior: str = "eb"
+    variance_mode: str = "additive"
+    variance_eps: float = 1e-5
     log_scale_limit: float = 1.5
 
     @classmethod
@@ -43,9 +46,12 @@ class CalibrationConfig:
             key: getattr(args, "continual_calibration_" + key, value)
             for key, value in asdict(defaults).items() if key != "shots"
         }
+        values["way"] = getattr(args, "continual_calibration_way", None)
+        if values["way"] is None:
+            values["way"] = int(getattr(args, "way", 5))
         return cls(shots=int(getattr(args, "shot", 5)), **values)
 
-    def validate(self):
+    def validate(self, num_tokens=None):
         for key in ("shots", "reference_shots", "query_shots", "way", "old_way",
                     "episodes", "validation_episodes", "validate_every"):
             value = getattr(self, key)
@@ -61,8 +67,27 @@ class CalibrationConfig:
                 raise ValueError("Calibration {} must be finite and non-negative.".format(key))
         if self.mean_weight + self.variance_weight + self.query_weight <= 0:
             raise ValueError("At least one calibration data loss must have positive weight.")
-        if self.prior not in ("identity", "eb"):
-            raise ValueError("Calibration prior must be identity or eb.")
+        if self.prior not in ("identity", "eb", "none"):
+            raise ValueError("Calibration prior must be identity, eb or none.")
+        if self.variance_mode not in ("additive", "clamp"):
+            raise ValueError("Invalid calibration variance mode.")
+        if (not math.isfinite(self.variance_eps) or not
+                torch.finfo(torch.float32).tiny <= self.variance_eps <= torch.finfo(torch.float32).max):
+            raise ValueError("Variance epsilon must be finite, positive and representable in FP32.")
+        if self.log_scale_limit >= 80:
+            raise ValueError("Log-scale limit must be less than 80 for FP32 safety.")
+        if num_tokens == 1 and self.mean_weight + self.query_weight <= 0:
+            raise ValueError("M=1 has zero variance; require a mean or query data loss.")
+
+    @property
+    def effective_prior_weight(self):
+        return 0.0 if self.prior == "none" else self.prior_weight
+
+
+def validate_patch_capacity(cache, config, num_tokens):
+    if num_tokens < 1 or num_tokens > min(config.shots, config.reference_shots) * cache["patches"].shape[1]:
+        raise ValueError("Prototype count M exceeds Support/Reference Patch capacity or is non-positive.")
+
 
 
 def split_calibration_classes(labels, config, seed):
@@ -113,26 +138,34 @@ def _cluster(patches, indices, tokens, iterations, seed, device):
 
 
 @torch.no_grad()
-def _training_statistics(cache, classes, config, tokens, iterations, seed, device):
+def _training_statistics(cache, classes, config, tokens, iterations, seed, device, *, return_details=False, base_token_means=None):
     """Equal class weighting; EB noise uses images as sampling units."""
     token_means, image_means, image_variances = [], [], []
     for class_id in classes:
         indices = torch.nonzero(cache["labels"] == class_id, as_tuple=False).flatten()
-        centres, weights = _cluster(cache["patches"], indices, tokens, iterations,
-                                    seed + class_id, device)
-        mean, _ = weighted_token_moments(centres[None], weights)
-        token_means.append(mean[0])
+        if base_token_means is None:
+            centres, weights = _cluster(cache["patches"], indices, tokens, iterations,
+                                        seed + class_id, device)
+            mean, _ = weighted_token_moments(centres[None], weights)
+            token_means.append(mean[0])
+        else:
+            token_means.append(base_token_means[class_id].detach().float().cpu())
         per_image = cache["patches"][indices].float().mean(dim=1)
         image_means.append(per_image.mean(dim=0))
         image_variances.append(per_image.var(dim=0, unbiased=False))
     base_mean = torch.stack(token_means).mean(dim=0)
-    _, eb = empirical_bayes_channel_prior(torch.stack(image_means),
-                                         torch.stack(image_variances), shots=config.shots)
-    return base_mean, eb if config.prior == "eb" else torch.ones_like(base_mean)
+    _, eb, details = empirical_bayes_channel_prior(torch.stack(image_means),
+                                         torch.stack(image_variances), shots=config.shots, return_details=True)
+    prior = eb if config.prior == "eb" else torch.ones_like(base_mean)
+    if return_details:
+        return base_mean, prior, details
+    return base_mean, prior
 
 
-def _episode_objective(model, calibrator, cache, episode, config,
-                       num_tokens, iterations, seed, device, logit_scale):
+@torch.no_grad()
+def _prepare_episode(model, cache, episode, config,
+                     num_tokens, iterations, seed, device, logit_scale, *, query_batch_size=128):
+    """Only immutable, episode-local data. Fixed validation tasks reuse this."""
     classes, splits = episode
     raw, weights, reference, reference_weights, query_indices = [], [], [], [], []
     for row, (class_id, split) in enumerate(zip(classes, splits)):
@@ -151,15 +184,14 @@ def _episode_objective(model, calibrator, cache, episode, config,
         query_indices.append(split["query"])
     raw = torch.stack(raw).to(device)
     weights = torch.stack(weights).to(device)
-    calibrated = calibrator(raw[:config.way])
-    # Freezing the mapping must NOT cut gradients from class tokens to phi.
-    candidates = torch.cat([calibrated, raw[config.way:]], dim=0)
-    prototypes, _ = model.context.project_and_aggregate(candidates, weights)
     query_indices = torch.cat(query_indices)
     targets = torch.arange(len(classes), device=device).repeat_interleave(config.query_shots)
     with torch.no_grad():
-        output = model.forward_features(cache["cls"][query_indices].to(device).float(),
-                                        cache["patches"][query_indices].to(device).float())
+        # Bound query projection peak memory; per-image mapping is independent.
+        outputs = [model.forward_features(cache["cls"][idx].to(device).float(),
+                    cache["patches"][idx].to(device).float()) for idx in query_indices.split(query_batch_size)]
+        output = {key: torch.cat([o[key] for o in outputs])
+                  for key in ("global_features", "context_features")}
         raw_prototypes, _ = model.context.project_and_aggregate(raw, weights)
         # Fused scores are diagnostics only; context CE trains the calibrator.
         globals_ = []
@@ -172,48 +204,123 @@ def _episode_objective(model, calibrator, cache, episode, config,
             globals_.append(F.normalize(features.mean(dim=0), dim=-1))
         global_scores = output["global_features"] @ torch.stack(globals_).t() * logit_scale
         raw_scores = output["context_features"] @ raw_prototypes.t() * logit_scale
-    scores = output["context_features"] @ prototypes.t() * logit_scale
+    ref_stats = weighted_token_moments(torch.stack(reference).to(device),
+                                        torch.stack(reference_weights).to(device))
+    raw_stats = weighted_token_moments(raw[:config.way], weights[:config.way])
+    raw_errors = moment_losses_from_stats(raw_stats, ref_stats, config.variance_eps, config.variance_mode)
+    return dict(raw=raw, weights=weights, ref_stats=ref_stats, raw_stats=raw_stats,
+                raw_errors=raw_errors, query=output["context_features"], targets=targets,
+                global_scores=global_scores, raw_scores=raw_scores)
+
+
+def _episode_objective(model, calibrator, cache, episode, config,
+                       num_tokens, iterations, seed, device, logit_scale, *, prepared=None, query_batch_size=128):
+    if prepared is None:
+        prepared = _prepare_episode(model, cache, episode, config, num_tokens,
+                                    iterations, seed, device, logit_scale, query_batch_size=query_batch_size)
+    raw, weights = prepared["raw"], prepared["weights"]
+    targets, global_scores, raw_scores = (prepared[k] for k in ("targets", "global_scores", "raw_scores"))
+    calibrated = calibrator(raw[:config.way])
+    candidates = torch.cat([calibrated, raw[config.way:]], dim=0)
+    prototypes, _ = model.context.project_and_aggregate(candidates, weights)
+    scores = prepared["query"] @ prototypes.t() * logit_scale
     query_loss = F.cross_entropy(scores, targets)
-    mean_loss, variance_loss = prototype_moment_losses(
-        calibrated, weights[:config.way], torch.stack(reference).to(device),
-        torch.stack(reference_weights).to(device),
-    )
-    loss = (config.mean_weight * mean_loss + config.variance_weight * variance_loss
-            + config.query_weight * query_loss + config.prior_weight * calibrator.prior_loss())
+    cal_stats = weighted_token_moments(calibrated, weights[:config.way])
+    mean_loss, variance_loss = moment_losses_from_stats(cal_stats, prepared["ref_stats"],
+                                                         config.variance_eps, config.variance_mode)
+    prior_loss = calibrator.prior_loss() if config.prior != "none" else calibrated.new_zeros(())
+    weighted = dict(weighted_mean_loss=config.mean_weight * mean_loss,
+                    weighted_variance_loss=config.variance_weight * variance_loss,
+                    weighted_query_loss=config.query_weight * query_loss,
+                    weighted_prior_loss=config.effective_prior_weight * prior_loss)
+    loss = sum(weighted.values())
     with torch.no_grad():
-        raw_mean, raw_var = prototype_moment_losses(
-            raw[:config.way], weights[:config.way], torch.stack(reference).to(device),
-            torch.stack(reference_weights).to(device),
-        )
+        raw_mean, raw_var = prepared["raw_errors"]
         correct = scores.argmax(dim=-1) == targets
         novel = targets < config.way
         fused = model.fusion(global_scores, scores.detach())
         raw_fused = model.fusion(global_scores, raw_scores)
         metrics = {
-            "loss": float(loss.detach()), "mean_error": float(mean_loss.detach()),
-            "log_variance_error": float(variance_loss.detach()),
-            "raw_mean_error": float(raw_mean), "raw_log_variance_error": float(raw_var),
-            "context_query_ce": float(query_loss.detach()),
-            "raw_context_query_ce": float(F.cross_entropy(raw_scores, targets)),
-            "context_accuracy": float(correct.float().mean()),
-            "new_context_accuracy": float(correct[novel].float().mean()),
-            "old_context_accuracy": float(correct[~novel].float().mean()),
-            "raw_context_accuracy": float((raw_scores.argmax(-1) == targets).float().mean()),
-            "fused_accuracy": float((fused.argmax(-1) == targets).float().mean()),
-            "raw_fused_accuracy": float((raw_fused.argmax(-1) == targets).float().mean()),
+            "loss": loss.detach(), "mean_error": mean_loss.detach(),
+            "log_variance_error": variance_loss.detach(),
+            "raw_mean_error": raw_mean, "raw_log_variance_error": raw_var,
+            "context_query_ce": query_loss.detach(),
+            "raw_context_query_ce": F.cross_entropy(raw_scores, targets),
+            "context_accuracy": correct.float().mean(),
+            "new_context_accuracy": correct[novel].float().mean(),
+            "old_context_accuracy": correct[~novel].float().mean(),
+            "raw_context_accuracy": (raw_scores.argmax(-1) == targets).float().mean(),
+            "fused_accuracy": (fused.argmax(-1) == targets).float().mean(),
+            "raw_fused_accuracy": (raw_fused.argmax(-1) == targets).float().mean(),
         }
+        for name, stats in (("raw_support", prepared["raw_stats"]),
+                            ("calibrated_support", cal_stats), ("reference", prepared["ref_stats"])):
+            var = stats[1]
+            metrics[name + "_low_variance_ratio"] = (var <= config.variance_eps).float().mean()
+            metrics[name + "_below_floor_ratio"] = (var < config.variance_eps).float().mean()
+            metrics[name + "_variance_mean"] = var.mean()
+        metrics.update({key: value.detach() for key, value in weighted.items()})
+        metrics["prior_loss"] = prior_loss.detach()
+        metrics.update(_parameter_metric_tensors(calibrator))
+        metrics = _scalar_metrics(metrics)
     return loss, metrics
 
 
+def _scalar_metrics(metrics):
+    # One device-to-host synchronization instead of one per diagnostic scalar.
+    values = torch.stack([v.detach().float() for v in metrics.values()]).cpu().tolist()
+    return dict(zip(metrics, values))
+
+
+@torch.no_grad()
+def _parameter_metric_tensors(calibrator):
+    scale, bias = calibrator.scale, calibrator.bias
+    return {"scale_mean": scale.mean(), "scale_std": scale.std(unbiased=False),
+            "scale_min": scale.min(), "scale_max": scale.max(),
+            "scale_shrink_ratio": (scale < 1).float().mean(),
+            "scale_expand_ratio": (scale > 1).float().mean(),
+            "scale_identity_distance": (scale - 1).square().mean(),
+            "bias_l2_norm": bias.norm(), "bias_abs_mean": bias.abs().mean(),
+            "prior_scale_mse": (calibrator.log_scale_limit * torch.tanh(calibrator.raw_log_scale)
+                                - calibrator.target_log_scale()).square().mean(),
+            "prior_bias_mse": bias.square().mean()}
+
+
+def _parameter_diagnostics(calibrator):
+    return _scalar_metrics(_parameter_metric_tensors(calibrator))
+
+
+def _prior_diagnostics(details, limit):
+    raw = details["raw_prior"]
+    quantiles = torch.quantile(raw.float(), raw.new_tensor([.05, .5, .95])).tolist()
+    return {"eb_prior_mean": float(raw.mean()), "eb_prior_std": float(raw.std(unbiased=False)),
+            "eb_prior_min": float(raw.min()), "eb_prior_max": float(raw.max()),
+            **dict(zip(("eb_prior_q05", "eb_prior_q50", "eb_prior_q95"), quantiles)),
+            "eb_prior_floor_ratio": float((raw < 1e-4).float().mean()),
+            "eb_prior_scale_clip_ratio": float((raw.clamp(1e-4, 1.) < math.exp(-limit)).float().mean()),
+            "between_variance_mean": float(details["between"].mean()),
+            "within_variance_mean": float(details["within"].mean())}
+
+
+
+def _move_prepared(prepared, device):
+    return {key: (tuple(v.to(device) for v in value) if isinstance(value, tuple)
+                  else value.to(device)) for key, value in prepared.items()}
+
+
 def fit_prototype_calibrator(model, cache, config, *, num_tokens=16, iterations=10,
-                              seed=1, device="cpu", logit_scale=16.0, log=None):
+                              seed=1, device="cpu", logit_scale=16.0, log=None, base_token_means=None,
+                              query_batch_size=128):
     """Fit on base-train classes and select by held-out Context query CE.
 
     Identity is a selection candidate. Validation episodes repeat exactly at
     every selection step. The returned metadata contains no image features or
     per-image indices. All original VSMR trainability flags are restored.
     """
-    config.validate()
+    config.validate(num_tokens)
+    if query_batch_size < 1:
+        raise ValueError("Calibration query batch size must be positive.")
+    validate_patch_capacity(cache, config, num_tokens)
     train_classes, validation_classes = split_calibration_classes(cache["labels"], config, seed)
     device = torch.device(device)
     calibrator = ChannelWisePrototypeCalibrator(cache["patches"].shape[-1],
@@ -225,20 +332,32 @@ def fit_prototype_calibrator(model, cache, config, *, num_tokens=16, iterations=
     model.eval()
     emit = log or (lambda record: None)
     try:
-        mean, prior = _training_statistics(cache, train_classes, config, num_tokens,
-                                           iterations, seed, device)
+        mean, prior, details = _training_statistics(cache, train_classes, config, num_tokens,
+                                           iterations, seed, device, return_details=True, base_token_means=base_token_means)
+        prior_diagnostics = _prior_diagnostics(details, config.log_scale_limit)
+        emit(dict(prior_diagnostics, stage="calibration_statistics", prior=config.prior))
         calibrator.set_base_statistics(mean, prior)
         optimizer = torch.optim.Adam(calibrator.parameters(), lr=config.lr)
 
+        # Frozen mapping and fixed validation episodes: cluster/project once, not at every checkpoint.
+        # Cache on CPU to bound GPU resident memory; discarded when fitting returns.
+        started = time.perf_counter()
+        generator = torch.Generator().manual_seed(seed + 1_000_003)
+        prepared_validation = []
+        for _ in range(config.validation_episodes):
+            episode = sample_calibration_episode(cache["labels"], validation_classes, config, generator)
+            prepared = _prepare_episode(model, cache, episode, config, num_tokens,
+                                        iterations, seed, device, logit_scale, query_batch_size=query_batch_size)
+            prepared_validation.append(_move_prepared(prepared, "cpu"))
+        preparation_seconds = time.perf_counter() - started
+
         @torch.no_grad()
         def validate(step):
-            generator = torch.Generator().manual_seed(seed + 1_000_003)
             totals = {}
-            for _ in range(config.validation_episodes):
-                episode = sample_calibration_episode(cache["labels"], validation_classes,
-                                                      config, generator)
-                _, metrics = _episode_objective(model, calibrator, cache, episode, config,
-                                                num_tokens, iterations, seed, device, logit_scale)
+            for prepared in prepared_validation:
+                _, metrics = _episode_objective(model, calibrator, cache, None, config,
+                                                num_tokens, iterations, seed, device, logit_scale,
+                                                prepared=_move_prepared(prepared, device))
                 for key, value in metrics.items():
                     if not math.isfinite(value):
                         raise FloatingPointError("Non-finite calibration validation metric: " + key)
@@ -254,7 +373,8 @@ def fit_prototype_calibrator(model, cache, config, *, num_tokens=16, iterations=
             optimizer.zero_grad(set_to_none=True)
             episode = sample_calibration_episode(cache["labels"], train_classes, config, generator)
             loss, metrics = _episode_objective(model, calibrator, cache, episode, config,
-                                            num_tokens, iterations, seed, device, logit_scale)
+                                            num_tokens, iterations, seed, device, logit_scale,
+                                            query_batch_size=query_batch_size)
             if not torch.isfinite(loss):
                 raise FloatingPointError("Non-finite calibration objective.")
             loss.backward()
@@ -263,8 +383,11 @@ def fit_prototype_calibrator(model, cache, config, *, num_tokens=16, iterations=
                     raise FloatingPointError("Missing/non-finite calibrator gradient: " + name)
             if any(p.grad is not None for p in model.parameters()):
                 raise RuntimeError("Calibration must not update any VSMR parameter.")
+            metrics.update(_scalar_metrics({"raw_log_scale_grad_norm": calibrator.raw_log_scale.grad.norm(),
+                                            "bias_grad_norm": calibrator.bias.grad.norm()}))
+            metrics["calibrator_grad_norm"] = math.hypot(metrics["raw_log_scale_grad_norm"], metrics["bias_grad_norm"])
             optimizer.step()
-            emit(dict(metrics, stage="calibration_train", step=step))
+            emit(dict(metrics, stage="calibration_train", step=step, parameter_state="pre_optimizer_step"))
             if step % config.validate_every == 0 or step == config.episodes:
                 metrics = validate(step)
                 if metrics["context_query_ce"] < best_metrics["context_query_ce"]:
@@ -275,10 +398,21 @@ def fit_prototype_calibrator(model, cache, config, *, num_tokens=16, iterations=
         calibrator.zero_grad(set_to_none=True)
         calibrator.requires_grad_(False).eval()
         metadata = {
-            "version": 1, "config": asdict(config), "train_classes": train_classes,
+            "version": 2, "config": asdict(config), "train_classes": train_classes,
             "validation_classes": validation_classes, "selected_step": best_step,
             "identity_validation": baseline, "selected_validation": best_metrics,
             "selection_metric": "context_query_ce", "seed": int(seed),
+            "num_tokens": int(num_tokens), "effective_prior_weight": config.effective_prior_weight,
+            "variance_matching_degenerate": num_tokens == 1,
+            "prior_diagnostics": prior_diagnostics,
+            "parameter_diagnostics": _parameter_diagnostics(calibrator),
+            "validation_preparation_seconds": preparation_seconds,
+            "channels": {"between_variance": details["between"].cpu().tolist(),
+                         "within_variance": details["within"].cpu().tolist(),
+                         "eb_prior_raw": details["raw_prior"].cpu().tolist(),
+                         "effective_prior_scale": calibrator.target_log_scale().exp().detach().cpu().tolist(),
+                         "learned_scale": calibrator.scale.detach().cpu().tolist(),
+                         "learned_bias": calibrator.bias.detach().cpu().tolist()},
         }
         return calibrator, metadata
     finally:

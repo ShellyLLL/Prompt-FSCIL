@@ -1,4 +1,4 @@
-# Optional BCMPC calibration for Continual VSMR
+# Optional BCMPC V1.1 calibration for Continual VSMR
 
 This implementation extends `--method continual_vsmr`, the single shared
 Prompt / class-token-memory architecture with a frozen ImageNet-21K
@@ -16,13 +16,13 @@ loss and incremental position/relation losses are unchanged.
    local seeded generator. This is a **calibrator-level** class holdout: VSMR's
    Base representation was trained on all Base classes.
 3. Estimate `base_mean` only from training-pool class-token weighted means,
-   equally weighting classes. Estimate the optional EB prior from training-pool
+   equally weighting classes. Estimate the EB prior from training-pool
    image-level Patch means and within-class image variances, not independent
    Patch observations. Validation classes do not contribute to these statistics.
 4. Sample training episodes only from the training pool, including pseudo-new
    and pseudo-old classes. Per class, sample disjoint Support / Reference /
    Query image indices (defaults 5 / 10 / 15). Independently cluster new-class
-   Support and Reference patches into 16 tokens. Pseudo-old candidates use the
+   Support and Reference patches into M tokens (default 16). Pseudo-old candidates use the
    pooled Support + Reference images and remain uncalibrated. Their Query images
    are disjoint from the candidate construction images.
 5. Freeze **every VSMR parameter, including Prompt**. Update only the shared
@@ -35,7 +35,7 @@ loss and incremental position/relation losses are unchanged.
    episodes at every selection step. Identity initialization is a candidate;
    selected step 0 means the trained candidates did not improve that criterion.
    Restore the selected calibrator and freeze it permanently.
-7. At each real session, construct raw novel 16-token prototypes, calibrate only
+7. At each real session, construct raw novel M-token prototypes, calibrate only
    those tokens once, and append them with their original cluster weights.
    Global prototypes use unmodified CLS features. Update only the shared Prompt
    with all-seen classification, immutable historical Birth position anchors and
@@ -46,8 +46,14 @@ loss and incremental position/relation losses are unchanged.
    aggregate statistics, class prototypes, class ID provenance and metrics.
 
 The channel scale is `exp(limit * tanh(u))`; bias is regularized toward zero.
-The default prior is identity shrinkage. `--continual_calibration_prior eb`
-enables an **EB-inspired weak regularizer**, not an exact posterior estimator.
+The default prior when calibration is enabled is EB, an **EB-inspired weak
+regularizer**, not an exact posterior estimator. `identity` and `none` are
+explicit controls; `none` removes both scale and bias prior contributions.
+The log-variance transform defaults to `log(v + eps)` (`additive`), while
+`clamp` uses `log(max(v, eps))`. Both use FP32 moments and `eps=1e-5` by default.
+The two options are `--continual_calibration_variance_mode` and
+`--continual_calibration_variance_eps`. M=1 has zero token variance; a
+variance-only data objective is rejected for this configuration.
 Its log target is clipped into the attainable interval `[-limit, 0]`.
 Token variance measures weighted cluster-centre dispersion; it is not the
 complete Patch/image class variance and contains no within-cluster covariance.
@@ -65,25 +71,27 @@ python train.py --method continual_vsmr -dataset cub200 -dataroot /path/to/data 
 
 # BCMPC with identity regularization (opt in)
 python train.py --method continual_vsmr -dataset cub200 -dataroot /path/to/data \
-  -out BCMPC_identity -seed 1 --continual_calibration
+  -out BCMPC_identity -seed 1 --continual_calibration --continual_calibration_prior identity
 
-# EB-prior ablation
+# Full EB candidate
 python train.py --method continual_vsmr -dataset cub200 -dataroot /path/to/data \
   -out BCMPC_eb -seed 1 --continual_calibration --continual_calibration_prior eb
 ```
 
-`-shot` determines the calibration Support size as well as real incremental K.
-Default episode size is 5 new + 5 old classes, with a 20% validation class pool.
-Both pools need at least 10 classes. Each participating class needs at least
+The dataset protocol fixes `args.shot` (5 for the supported datasets); there
+is no `-shot` CLI flag. Default pseudo-new way follows the real incremental
+way after dataset setup; pseudo-old way defaults to 5. The validation pool
+uses at least 20% (subject to rounding and episode capacity). Each pool
+needs at least pseudo-new way + pseudo-old way classes. Each participating class needs at least
 `shot + reference_shots + query_shots` distinct training images. With defaults,
 that is **30 images per class**, which is not guaranteed by every CUB split.
-Insufficient data raises an explicit error before Base optimization. Set, for
+Insufficient data raises an explicit error before feature extraction when dataset target metadata is available. Set, for
 example, `--continual_calibration_query_shots 14` when the minimum is 29;
 do not sample with replacement or use evaluation images to fill the deficit.
 Report any protocol changes in experiments.
 
 Other switches use the `--continual_calibration_` prefix: `episodes` (200),
-`validation_episodes` (10), `validate_every` (20), `way` (5), `old_way` (5),
+`validation_episodes` (10), `validate_every` (20), `way` (auto), `old_way` (5),
 `reference_shots` (10), `query_shots` (15), `validation_fraction` (0.2),
 `lr` (0.001), `mean_weight` (1), `variance_weight` (0.1), `query_weight` (1),
 `prior_weight` (0.001), and `log_scale_limit` (1.5). Set individual loss weights
@@ -106,6 +114,9 @@ are still needed to assess cross-session transfer and old-class preservation.
 Reference-based moment errors are reported only for Base episodes, where
 independent Reference images are legitimately available.
 
+Checkpoint schema 2 adds resolved experiment settings, M, and an
+implementation version. Legacy schema 1 uses the saved prior and the legacy
+Clamp/1e-5 defaults; FP16 historical tokens are restored without requantization.
 Checkpoint `architecture` remains `ContinualVSMR-Prompt-V1.0` for compatibility;
 `method` identifies `BCMPC-VSMR-V1.0` when enabled. `calibration` stores the
 frozen transform/buffers, complete calibration configuration, deterministic
@@ -130,3 +141,11 @@ Base state, two incremental sessions, immutable historical memory and Birth
 anchors, and checkpoint restore/corruption rejection. Dummy encoders and
 synthetic features verify implementation contracts, not real CUB effectiveness.
 No CUB accuracy, AA gain or PD reduction is established by these tests.
+
+V1.1 also writes `calibration_diagnostics.json` and `calibration_channels.csv`
+for the actual selected calibrator. Training metrics include weighted and raw
+losses, low-variance ratios, EB floor/scale clipping ratios, and actual scale,
+bias and gradient summaries. Fixed validation episodes reuse temporary CPU
+prepared features, not persistent replay memory. Session evaluation logs
+wall-clock seconds and images per second (includes loading and preprocessing).
+See [release notes](PROMPT_V1_1.md).

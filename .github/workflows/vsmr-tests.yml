@@ -2,7 +2,7 @@ name: VSMR architecture tests
 
 on:
   push:
-    branches: [dev, feature/continual-vsmr-peft]
+    branches: [dev, feature/continual-vsmr-peft, feature/prompt]
   pull_request:
     branches: [dev]
 
@@ -50,6 +50,8 @@ jobs:
         run: python -m unittest discover -s tests -p 'test_continual_vsmr_metrics.py' -v
       - name: Test BCMPC episodes, frozen training, once-only memory and checkpoint
         run: python -m unittest discover -s tests -p 'test_continual_vsmr_calibration_training.py' -v
+      - name: Test V1.1 configuration, migration and runtime cache contracts
+        run: python -m unittest discover -s tests -p 'test_continual_vsmr_v11.py' -v
       - name: Run legacy VSMR tests
         run: |
           python -m unittest discover -s tests -p 'test_vsmr.py' -v

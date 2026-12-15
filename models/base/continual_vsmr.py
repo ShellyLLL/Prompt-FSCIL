@@ -81,20 +81,32 @@ class ClassPrototypeMemory:
 
     def load_state_dict(self, state):
         if int(state["num_tokens"]) != self.num_tokens:
-            raise ValueError("Checkpoint prototype-token count does not match this model.")
-        self._class_ids = []
-        self._features = []
-        self._weights = []
-        self.feature_dim = None
+            raise ValueError("Checkpoint prototype-token count {} does not match configured M={}.".format(state["num_tokens"], self.num_tokens))
         class_ids = [int(value) for value in state["class_ids"]]
-        features = torch.as_tensor(state["features"])
-        weights = torch.as_tensor(state["weights"])
-        if features.ndim != 3 or features.shape[0] != len(class_ids):
+        features = torch.as_tensor(state["features"]).detach().cpu()
+        weights = torch.as_tensor(state["weights"]).detach().cpu()
+        if (features.ndim != 3 or features.shape[:2] != (len(class_ids), self.num_tokens)
+                or (class_ids and features.shape[-1] < 1)):
             raise ValueError("Malformed class prototype feature memory in checkpoint.")
         if weights.shape != (len(class_ids), self.num_tokens):
             raise ValueError("Malformed class prototype weights in checkpoint.")
-        for index, class_id in enumerate(class_ids):
-            self.add_class(class_id, features[index], weights[index])
+        if class_ids != sorted(set(class_ids)):
+            raise ValueError("Checkpoint class IDs must be unique and increasing.")
+        if features.dtype != torch.float16 or weights.dtype != torch.float16:
+            raise ValueError("Checkpoint class memory must use FP16 storage.")
+        if not torch.isfinite(features).all() or not torch.isfinite(weights).all() or torch.any(weights <= 0):
+            raise ValueError("Checkpoint class memory contains invalid values.")
+        if class_ids:
+            norms = features.float().norm(dim=-1)
+            if not torch.all((norms == 0) | ((norms - 1).abs() <= 2e-3)):
+                raise ValueError("Checkpoint class tokens must be normalized (or zero).")
+            if not torch.allclose(weights.float().sum(-1), torch.ones(len(class_ids)), atol=2e-3, rtol=0):
+                raise ValueError("Checkpoint weights must sum to one.")
+        # Do not normalize/quantize existing historical tokens a second time.
+        self._class_ids = class_ids
+        self._features = [row.clone().contiguous() for row in features]
+        self._weights = [row.clone().contiguous() for row in weights]
+        self.feature_dim = int(features.shape[-1]) or None
 
     def memory_bytes(self):
         return sum(

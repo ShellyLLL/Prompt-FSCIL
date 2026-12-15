@@ -3,6 +3,7 @@
 Token variance describes dispersion of cluster centres, not total Patch or
 image-level class variance. Empirical Bayes supplies an optional weak prior.
 """
+import math
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -14,19 +15,22 @@ def weighted_token_moments(tokens, weights, eps=1e-8):
     Args:
         tokens: Tensor [B,M,D].
         weights: Tensor [B,M] or [M], strictly positive.
+        eps: retained for API compatibility. Positive weights are normalized
+            by their actual sum, not a floor-biased denominator.
     """
     if tokens.ndim != 3 or tokens.shape[1] < 1 or tokens.shape[2] < 1:
         raise ValueError("tokens must have non-empty shape [B,M,D].")
     if not torch.isfinite(tokens).all():
         raise ValueError("tokens contain non-finite values.")
-    weights = torch.as_tensor(weights, device=tokens.device, dtype=tokens.dtype)
+    tokens = tokens.float()
+    weights = torch.as_tensor(weights, device=tokens.device, dtype=torch.float32)
     if weights.ndim == 1:
         weights = weights.unsqueeze(0).expand(tokens.shape[0], -1)
     if weights.shape != tokens.shape[:2]:
         raise ValueError("weights must have shape [B,M] or [M].")
     if not torch.isfinite(weights).all() or torch.any(weights <= 0):
         raise ValueError("weights must be finite and strictly positive.")
-    weights = weights / weights.sum(dim=1, keepdim=True).clamp_min(eps)
+    weights = weights / weights.sum(dim=1, keepdim=True)
     mean = torch.sum(tokens * weights.unsqueeze(-1), dim=1)
     variance = torch.sum(
         weights.unsqueeze(-1) * (tokens - mean.unsqueeze(1)).square(),
@@ -35,12 +39,37 @@ def weighted_token_moments(tokens, weights, eps=1e-8):
     return mean, variance
 
 
+def stabilized_log_variance(variance, eps=1e-5, mode="additive", *, _trusted=False):
+    """Stable FP32 log variance; additive keeps gradients below the floor.
+
+    Internal weighted squared deviations are non-negative by construction.
+    Skip redundant device synchronizations for those already validated inputs.
+    """
+    if not math.isfinite(eps) or eps < torch.finfo(torch.float32).tiny or eps > torch.finfo(torch.float32).max:
+        raise ValueError("Variance epsilon must be finite, positive and representable in FP32.")
+    variance = variance.float()
+    if not _trusted and (not torch.isfinite(variance).all() or torch.any(variance < 0)):
+        raise ValueError("Variance must be finite and non-negative.")
+    if mode == "additive":
+        return torch.log(variance + eps)
+    if mode == "clamp":
+        return torch.log(variance.clamp_min(eps))
+    raise ValueError("Unsupported variance mode: " + str(mode))
+
+
+def moment_losses_from_stats(support, reference, eps=1e-5, variance_mode="additive"):
+    return (F.mse_loss(support[0], reference[0]),
+            F.mse_loss(stabilized_log_variance(support[1], eps, variance_mode, _trusted=True),
+                       stabilized_log_variance(reference[1], eps, variance_mode, _trusted=True)))
+
+
 def prototype_moment_losses(
     calibrated_support,
     support_weights,
     reference_tokens,
     reference_weights,
     eps=1e-5,
+    variance_mode="additive",
 ):
     """Permutation-invariant weighted mean and log-variance matching losses."""
     if calibrated_support.ndim != 3 or reference_tokens.ndim != 3:
@@ -55,12 +84,8 @@ def prototype_moment_losses(
     reference_mean, reference_var = weighted_token_moments(
         reference_tokens, reference_weights
     )
-    mean_loss = F.mse_loss(support_mean, reference_mean)
-    variance_loss = F.mse_loss(
-        torch.log(support_var.clamp_min(eps)),
-        torch.log(reference_var.clamp_min(eps)),
-    )
-    return mean_loss, variance_loss
+    return moment_losses_from_stats((support_mean, support_var),
+                                    (reference_mean, reference_var), eps, variance_mode)
 
 
 def empirical_bayes_channel_prior(
@@ -68,6 +93,7 @@ def empirical_bayes_channel_prior(
     within_class_image_variances,
     shots=5,
     eps=1e-8,
+    *, return_details=False,
 ):
     """Estimate a diagonal Gaussian shrinkage prior from base-class statistics.
 
@@ -95,7 +121,11 @@ def empirical_bayes_channel_prior(
     between = base_class_means.var(dim=0, unbiased=False)
     within = within_class_image_variances.mean(dim=0)
     shrinkage = between / (between + within / float(shots) + eps)
-    return mean.detach(), shrinkage.clamp(1e-4, 1.0).detach()
+    result = (mean.detach(), shrinkage.clamp(1e-4, 1.0).detach())
+    if return_details:
+        return (*result, {"between": between.detach(), "within": within.detach(),
+                          "raw_prior": shrinkage.detach()})
+    return result
 
 
 class ChannelWisePrototypeCalibrator(nn.Module):
@@ -111,7 +141,8 @@ class ChannelWisePrototypeCalibrator(nn.Module):
         self.embed_dim = int(embed_dim)
         self.log_scale_limit = float(log_scale_limit)
         self.eps = float(eps)
-        if self.embed_dim < 1 or self.log_scale_limit <= 0 or self.eps <= 0:
+        if (self.embed_dim < 1 or not math.isfinite(self.log_scale_limit)
+                or not 0 < self.log_scale_limit < 80 or not math.isfinite(self.eps) or self.eps <= 0):
             raise ValueError("embed_dim, log_scale_limit and eps must be positive.")
         self.raw_log_scale = nn.Parameter(torch.zeros(self.embed_dim))
         self.bias = nn.Parameter(torch.zeros(self.embed_dim))
@@ -163,12 +194,14 @@ class ChannelWisePrototypeCalibrator(nn.Module):
         )
         return F.normalize(transformed, p=2, dim=-1, eps=self.eps)
 
+    def target_log_scale(self):
+        return self.eb_prior.clamp_min(self.eps).log().clamp(
+            min=-self.log_scale_limit, max=0.0)
+
     def prior_loss(self):
         """Weak, attainable EB target plus zero-centred bias regularization."""
-        target_log_scale = self.eb_prior.clamp_min(self.eps).log().clamp(
-            min=-self.log_scale_limit, max=0.0
-        )
+        target_log_scale = self.target_log_scale()
         return (
-            torch.log(self.scale.clamp_min(self.eps))
+            self.log_scale_limit * torch.tanh(self.raw_log_scale)
             - target_log_scale
         ).square().mean() + self.bias.square().mean()

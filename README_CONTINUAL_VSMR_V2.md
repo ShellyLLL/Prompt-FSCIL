@@ -1,7 +1,7 @@
-# Continual VSMR-Prompt V1.0
+# Continual VSMR-Prompt V1.1
 
 This document specifies the only supported architecture for
-`--method continual_vsmr` on `feature/continual-vsmr-peft`.
+`--method continual_vsmr` on `feature/prompt`.
 
 ## Architecture
 
@@ -11,7 +11,7 @@ This document specifies the only supported architecture for
   through exactly the same attention operation.
 - Global branch: learned CLS projection and one normalized mean prototype
   per class.
-- Context branch: exactly 16 Spherical K-means centres and normalized
+- Context branch: M Spherical K-means centres and normalized
   empirical cluster weights per class.
 - Global-Context cosine-score fusion with one Base-trained scalar coefficient.
 - Incremental optimization updates only the shared Prompt.
@@ -43,7 +43,7 @@ The Global and Context cosine scores are fused using the Base-learned
 
 1. Extract frozen ViT CLS and Patch features for every Base training image.
 2. For each Base class, run deterministic Spherical K-means over all its
-   normalized Patch features to obtain exactly 16 centres and empirical
+   normalized Patch features to obtain M centres and empirical
    cluster weights.
 3. Train the shared Prompt, Q/K/V, Global projection, and fusion coefficient.
 4. For every query minibatch, compare query features against the complete
@@ -52,15 +52,16 @@ The Global and Context cosine scores are fused using the Base-learned
    shared Prompt remains trainable.
 
 The same training images may contribute to prototype construction and
-classification supervision. No LOO, dual-view, Support/Query split, or
-pseudo-incremental training is used.
+classification supervision. No LOO or dual-view training is used in Base representation optimization.
+If BCMPC is enabled, a separate class-disjoint pseudo-incremental calibration
+stage follows Base optimization; see [BCMPC](docs/BCMPC_VSMR.md).
 
 ## Incremental training
 
 For each real FSCIL Session:
 
 1. Extract only the current K-shot support images.
-2. Build one 16-token weighted class memory and one Global prototype for
+2. Build one M-token weighted class memory and one Global prototype for
    each newly introduced class.
 3. Append those class-level records; do not retain historical image features.
 4. Initialize Prompt from the previous Session and freeze every parameter
@@ -89,7 +90,7 @@ No test sample participates in memory construction or optimization.
 
 ## Memory and compute
 
-Persistent class memory per class is 16 x 768 FP16 centre values plus 16 FP16
+Persistent class memory per class is M x 768 FP16 centre values plus M FP16
 weights. Global, Birth, and relation references are also stored at class level.
 Base feature caches and current-Session support caches are temporary CPU
 tensors and are released after the corresponding stage; they are not included
@@ -97,12 +98,13 @@ in persistent checkpoints.
 
 ## Configuration
 
-The frozen ImageNet-21K ViT-B/16 backbone and the 16-token class memory are
-fixed architectural choices, not runtime options. There is no ImageNet-1K
-selector, scratch initialization, or token-count override.
+The frozen ImageNet-21K ViT-B/16 backbone is fixed. There is no ImageNet-1K
+selector or scratch initialization. Class memory capacity M is configurable
+(default 16); changing M requires retraining from Base.
 
 | Option | Default | Meaning |
 |---|---:|---|
+| `continual_num_tokens` | 16 | Weighted prototype centres per class |
 | `continual_kmeans_iterations` | 10 | Spherical K-means iterations |
 | `continual_prompt_lr` | 1e-4 | Incremental shared-Prompt learning rate |
 | `continual_prompt_weight_decay` | 1e-4 | Incremental Prompt weight decay |
