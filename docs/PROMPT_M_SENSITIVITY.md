@@ -16,7 +16,13 @@
 
 ## 运行
 
-在仓库根目录、具备原分支依赖和预训练权重的训练服务器运行。根目录应包含 `CUB_200_2011/`、`cifar-100-python/` 和 `miniimagenet/`。
+在仓库根目录、具备原分支依赖和预训练权重的训练服务器运行。`--dataroot /data/lx/fscil/data` 可直接识别服务器上的目录：
+
+- CUB: `/data/lx/fscil/data/CUB_200_2011/CUB_200_2011/`，其中含 `images/` 和标注文件。
+- CIFAR: `/data/lx/fscil/data/CIFAR_100/cifar-100-python/train`。
+- miniImageNet: `/data/lx/fscil/data/miniimagenet/`，优先读取 `train.csv`，也支持 `split/train.csv`。
+
+单跑 CUB 或 CIFAR 时，`--dataroot` 也可分别指向 `/data/lx/fscil/data/CUB_200_2011` 或 `/data/lx/fscil/data/CIFAR_100`。无需移动或重命名数据。
 
 ```bash
 git fetch origin feature/prompt-test
