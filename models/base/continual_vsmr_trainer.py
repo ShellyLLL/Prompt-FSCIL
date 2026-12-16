@@ -52,7 +52,7 @@ class IndexedDataset(Dataset):
 
 
 class ContinualVSMRFSCILTrainer:
-    def __init__(self, args):
+    def __init__(self, args, *, dataset_setup=set_up_datasets):
         # The data utilities use these legacy switches internally; they are
         # fixed here and are not exposed as experiment-time architecture options.
         args.vit = True
@@ -60,7 +60,7 @@ class ContinualVSMRFSCILTrainer:
         args.batch_size_base = int(getattr(args, "continual_feature_batch_size", 128))
         args.batch_size_new = 0
         args.test_batch_size = int(getattr(args, "continual_eval_batch_size", 128))
-        self.args = set_up_datasets(args)
+        self.args = dataset_setup(args)
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         self.seed = max(0, int(getattr(args, "seed", 1)))
         self._seed_everything(self.seed)
