@@ -34,20 +34,47 @@ def read_index(path):
     return dict(line.split(maxsplit=1) for line in path.read_text().splitlines() if line.strip())
 
 
+def resolve_source(dataset, root):
+    """Accept the shared root, a dataset-specific root, or a flattened copy."""
+    if dataset == "cub200":
+        nested = root / "CUB_200_2011"
+        candidates = (nested / "CUB_200_2011", nested, root)
+        required = ("images.txt", "image_class_labels.txt", "train_test_split.txt")
+        for folder in candidates:
+            if (folder / "images").is_dir() and all((folder / f).is_file() for f in required):
+                return folder
+    elif dataset == "cifar100":
+        candidates = (root / "CIFAR_100" / "cifar-100-python" / "train",
+                      root / "cifar-100-python" / "train", root / "train")
+        for path in candidates:
+            if path.is_file():
+                return path
+    elif dataset == "mini_imagenet":
+        folders = (root / "miniimagenet", root)
+        candidates = tuple(path for folder in folders
+                           for path in (folder / "train.csv", folder / "split" / "train.csv"))
+        for folder in folders:
+            for path in (folder / "train.csv", folder / "split" / "train.csv"):
+                if (folder / "images").is_dir() and path.is_file():
+                    return folder, path
+    else:
+        raise ValueError("Unsupported dataset: " + dataset)
+    raise FileNotFoundError(
+        "{} training source not found (checked: {})".format(dataset, ", ".join(map(str, candidates))))
+
+
 def source_catalog(dataset, root):
     """Return stable (source_id, original_class_id, location) triples."""
     cap = PROTOCOL[dataset][0]
     if dataset == "cub200":
-        folder = root / "CUB_200_2011"
+        folder = resolve_source(dataset, root)
         files = read_index(folder / "images.txt")
         labels = read_index(folder / "image_class_labels.txt")
         train = read_index(folder / "train_test_split.txt")
         return [(files[i], int(labels[i]) - 1, folder / "images" / files[i])
                 for i in sorted(files, key=int) if train[i] == "1" and int(labels[i]) <= cap]
     if dataset == "mini_imagenet":
-        folder = root / "miniimagenet"
-        candidates = [folder / "train.csv", folder / "split" / "train.csv"]
-        path = next((p for p in candidates if p.is_file()), candidates[0])
+        folder, path = resolve_source(dataset, root)
         cls, records = {}, []
         with path.open(newline="", encoding="utf-8-sig") as handle:
             rows = csv.reader(handle)
@@ -61,7 +88,7 @@ def source_catalog(dataset, root):
 
 
 def cifar_source(root):
-    path = root / "cifar-100-python" / "train"
+    path = resolve_source("cifar100", root)
     data = path.read_bytes()
     # The official, byte-for-byte archive member only; never deserialize a custom pickle.
     if hashlib.md5(data).hexdigest() != "16019d7e3df5f24257cddd939b257f8d":
