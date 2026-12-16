@@ -52,6 +52,7 @@ class ProtocolTests(unittest.TestCase):
             root = Path(d)
             mini = root / "miniimagenet" / "split"
             mini.mkdir(parents=True)
+            (mini.parent / "images").mkdir()
             (mini / "train.csv").write_text("filename,wnid\nfoo.jpg,n2\nbar.jpg,n1\n")
             source = exp.source_catalog("mini_imagenet", root)
             self.assertEqual([(i, label) for i, label, _ in source],
@@ -61,12 +62,43 @@ class ProtocolTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
             cub = root / "CUB_200_2011"
-            cub.mkdir()
+            (cub / "images").mkdir(parents=True)
             (cub / "images.txt").write_text("1 train.jpg\n2 test.jpg\n")
             (cub / "image_class_labels.txt").write_text("1 1\n2 1\n")
             (cub / "train_test_split.txt").write_text("1 1\n2 0\n")
             source = exp.source_catalog("cub200", root)
             self.assertEqual([(i, label) for i, label, _ in source], [("train.jpg", 0)])
+
+    def test_server_layout_and_per_dataset_roots(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            cub_root = root / "CUB_200_2011"
+            cub = cub_root / "CUB_200_2011"
+            (cub / "images").mkdir(parents=True)
+            (cub / "images.txt").write_text("1 train.jpg\n")
+            (cub / "image_class_labels.txt").write_text("1 1\n")
+            (cub / "train_test_split.txt").write_text("1 1\n")
+            cifar_root = root / "CIFAR_100"
+            cifar_train = cifar_root / "cifar-100-python" / "train"
+            cifar_train.parent.mkdir(parents=True)
+            cifar_train.touch()
+            mini = root / "miniimagenet"
+            (mini / "images").mkdir(parents=True)
+            (mini / "split").mkdir()
+            (mini / "split" / "train.csv").touch()
+            (mini / "train.csv").touch()
+            for given in (root, cub_root, cub):
+                self.assertEqual(exp.resolve_source("cub200", given), cub)
+                self.assertEqual(exp.source_catalog("cub200", given)[0][2], cub / "images" / "train.jpg")
+            for given in (root, cifar_root, cifar_train.parent):
+                self.assertEqual(exp.resolve_source("cifar100", given), cifar_train)
+            for given in (root, mini):
+                self.assertEqual(exp.resolve_source("mini_imagenet", given), (mini, mini / "train.csv"))
+
+    def test_missing_training_source_lists_paths(self):
+        with tempfile.TemporaryDirectory() as d:
+            with self.assertRaisesRegex(FileNotFoundError, "CIFAR_100/cifar-100-python/train"):
+                exp.resolve_source("cifar100", Path(d))
 
     def test_plan_all_eighteen(self):
         with tempfile.TemporaryDirectory() as d:
