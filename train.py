@@ -82,6 +82,17 @@ def get_command_line_parser():
     parser.add_argument("--continual_calibration_variance_eps", type=float, default=1e-5)
     parser.add_argument("--continual_calibration_log_scale_limit", type=float, default=1.5)
 
+    # Experimental controls; defaults preserve the original Full-model path.
+    parser.add_argument("--continual_score_mode", choices=["fused", "global", "context"],
+                        default="fused", help="Select the classification scores in every stage.")
+    parser.add_argument("--continual_freeze_prompt", action="store_true",
+                        help="Keep the Base-trained Prompt fixed during all real increments.")
+    parser.add_argument("--continual_skip_checkpoint", action="store_true",
+                        help="Write metrics and logs but do not save any model checkpoints.")
+
+    parser.add_argument("--continual_require_cuda", action="store_true",
+                        help="Fail rather than silently train on CPU if the selected GPU is unavailable.")
+
     # Reproducibility and runtime.
     parser.add_argument("-gpu", type=str, default="0")
     parser.add_argument("-num_workers", type=int, default=4)

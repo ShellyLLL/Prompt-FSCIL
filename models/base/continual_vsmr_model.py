@@ -70,20 +70,32 @@ class PromptGuidedVisualContext(nn.Module):
 class GlobalContextFusion(nn.Module):
     """Convex fusion of global and contextual cosine similarities."""
 
-    def __init__(self, global_init=0.5):
+    def __init__(self, global_init=0.5, score_mode="fused"):
         super().__init__()
         value = float(global_init)
         if not 0.0 < value < 1.0:
             raise ValueError("global_init must be strictly between 0 and 1.")
+        if score_mode not in ("fused", "global", "context"):
+            raise ValueError("Invalid classification score mode.")
+        self.score_mode = score_mode
         self.logit_alpha = nn.Parameter(torch.tensor(math.log(value / (1.0 - value))))
 
     @property
     def alpha(self):
+        if self.score_mode == "global":
+            return self.logit_alpha.new_tensor(1.0)
+        if self.score_mode == "context":
+            return self.logit_alpha.new_tensor(0.0)
         return torch.sigmoid(self.logit_alpha)
 
     def forward(self, global_scores, context_scores):
         if global_scores.shape != context_scores.shape:
             raise ValueError("Global and Context scores must have equal shapes.")
+        # Select the active scores directly (no gradient through the omitted branch).
+        if self.score_mode == "global":
+            return global_scores
+        if self.score_mode == "context":
+            return context_scores
         return self.alpha * global_scores + (1.0 - self.alpha) * context_scores
 
 
@@ -98,7 +110,8 @@ class ContinualVSMRViT(nn.Module):
             temperature=float(getattr(args, "vsmr_prompt_temperature", 1.0)),
         )
         self.fusion = GlobalContextFusion(
-            global_init=float(getattr(args, "continual_global_init", 0.5))
+            global_init=float(getattr(args, "continual_global_init", 0.5)),
+            score_mode=getattr(args, "continual_score_mode", "fused"),
         )
         self._incremental_prompt_only = False
         self.backbone.requires_grad_(False)

@@ -1,4 +1,4 @@
-"""Auditable session-wise FSCIL accuracy and AA/PD calculations."""
+"""Auditable session-wise FSCIL accuracy and ACC (AA), HM, PD calculations."""
 import csv
 
 import numpy as np
@@ -136,13 +136,20 @@ def summarize_session_metrics(session_metrics):
         raise ValueError("Session sample accuracies must be finite fractions in [0,1].")
     aa = float(np.mean(accuracies))
     pd = float(accuracies[0] - accuracies[-1])
+    first, final = accuracies[0], accuracies[-1]
+    hm = float(2.0 * first * final / (first + final)) if first + final > 0 else 0.0
     return {
+        "ACC": aa,
+        "ACC_percent": 100.0 * aa,
+        "HM": hm,
+        "HM_percent": 100.0 * hm,
         "AA": aa,
         "PD": pd,
         "AA_percent": 100.0 * aa,
         "PD_percentage_points": 100.0 * pd,
         "base_session_accuracy": accuracies[0],
         "final_session_accuracy": accuracies[-1],
+        "final_session_accuracy_percent": 100.0 * final,
         "session_class_average_accuracy": accuracies,
         "session_class_average_accuracy_percent": [
             100.0 * value for value in accuracies
@@ -154,6 +161,8 @@ def summarize_session_metrics(session_metrics):
         "session_ids": actual_sessions,
         "num_sessions": len(records),
         "AA_definition": "Arithmetic mean of all-seen-class macro Top-1 accuracy over S0..ST.",
+        "ACC_definition": "Same as AA: arithmetic mean of S0..ST all-seen-class macro Top-1 accuracy.",
+        "HM_definition": "Harmonic mean of S0 and ST all-seen-class macro Top-1 accuracy; zero if both are zero.",
         "PD_definition": "S0 all-seen-class macro Top-1 accuracy minus ST all-seen-class macro Top-1 accuracy; reported in percentage points.",
     }
 
@@ -228,6 +237,9 @@ def format_session_table(session_metrics):
         "AA = {:.2f}% (arithmetic mean of S0..ST all-seen-class macro accuracy)"
         .format(summary["AA_percent"])
     )
+    rows.append("ACC = {:.2f}% (same as AA)".format(summary["ACC_percent"]))
+    rows.append("HM = {:.2f}% (harmonic mean of S0 and ST macro accuracy)".format(summary["HM_percent"]))
+    rows.append("Final Acc = {:.2f}% (ST macro accuracy)".format(summary["final_session_accuracy_percent"]))
     rows.append(
         "PD = {:.2f} percentage points (S0 macro accuracy - ST macro accuracy)"
         .format(summary["PD_percentage_points"])

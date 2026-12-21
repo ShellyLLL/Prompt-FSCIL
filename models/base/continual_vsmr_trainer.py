@@ -62,6 +62,8 @@ class ContinualVSMRFSCILTrainer:
         args.test_batch_size = int(getattr(args, "continual_eval_batch_size", 128))
         self.args = dataset_setup(args)
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        if bool(getattr(args, "continual_require_cuda", False)) and self.device.type != "cuda":
+            raise RuntimeError("The selected CUDA GPU is unavailable; refusing CPU fallback.")
         self.seed = max(0, int(getattr(args, "seed", 1)))
         self._seed_everything(self.seed)
         self.num_tokens = int(getattr(args, "continual_num_tokens", 2))
@@ -99,6 +101,8 @@ class ContinualVSMRFSCILTrainer:
             "continual_global_init", "continual_kmeans_iterations", "continual_history_position_weight",
             "continual_history_relation_weight", "continual_feature_batch_size",
             "continual_eval_batch_size", "continual_num_tokens",
+            "continual_score_mode", "continual_freeze_prompt", "continual_skip_checkpoint",
+            "continual_require_cuda",
         }
         active.update(k for k in vars(self.args) if k.startswith("continual_calibration"))
         config = {k: v for k, v in vars(self.args).items() if k in active}
@@ -114,6 +118,12 @@ class ContinualVSMRFSCILTrainer:
         print("[ContinualVSMR] output={}".format(self.save_dir))
 
     def _validate_config(self):
+        score_mode = getattr(self.args, "continual_score_mode", "fused")
+        frozen = bool(getattr(self.args, "continual_freeze_prompt", False))
+        if score_mode not in ("fused", "global", "context"):
+            raise ValueError("Invalid classification score mode.")
+        if score_mode == "global" and (not frozen or bool(getattr(self.args, "continual_calibration", False))):
+            raise ValueError("Global-only requires fixed Prompt and disabled Context calibration.")
         if bool(getattr(self.args, "continual_calibration", False)):
             CalibrationConfig.from_args(self.args).validate(self.num_tokens)
         positive = {
@@ -372,6 +382,8 @@ class ContinualVSMRFSCILTrainer:
 
     @torch.no_grad()
     def _save_checkpoint(self, filename, stage):
+        if bool(getattr(self.args, "continual_skip_checkpoint", False)):
+            return
         context_classes, context_prototypes = self._context_prototypes()
         class_order = [int(value) for value in context_classes.tolist()]
         if class_order != self.classes:
@@ -520,6 +532,8 @@ class ContinualVSMRFSCILTrainer:
             self._build_birth_and_relation_state()
         if bool(getattr(self.args, "continual_calibration", False)):
             self._fit_calibration(cache, base_token_means)
+        if bool(getattr(self.args, "continual_freeze_prompt", False)):
+            self.model.requires_grad_(False).eval()
         del cache, base_token_means
         self.timings["base_training_seconds_including_calibration"] = time.time() - started
         self._save_checkpoint("continual_vsmr_base.pth", 0)
@@ -576,65 +590,73 @@ class ContinualVSMRFSCILTrainer:
             self.global_prototypes.update(new_global)
 
         self.model.freeze_for_incremental()
+        freeze_prompt = bool(getattr(self.args, "continual_freeze_prompt", False))
+        if freeze_prompt:
+            self.model.requires_grad_(False).eval()
         if getattr(self, "calibrator", None) is not None:
             self._log_calibration_support_effect(cache, raw_new_tokens, new_weights,
                                                  new_ids, session, "before_prompt_update")
-        prompt = self.model.context.shared_prompt
-        optimizer = torch.optim.AdamW(
-            [prompt], lr=float(getattr(self.args, "continual_prompt_lr", 1e-4)),
-            weight_decay=float(getattr(self.args, "continual_prompt_weight_decay", 1e-4)),
-        )
-        w_pos = float(getattr(self.args, "continual_history_position_weight", 0.1))
-        w_rel = float(getattr(self.args, "continual_history_relation_weight", 0.1))
         all_classes = old_classes + expected
-        labels_device = cache["labels"].to(self.device)
-        cls_device = cache["cls"].to(self.device, dtype=torch.float32)
-        patches_device = cache["patches"].to(self.device, dtype=torch.float32)
-        targets = torch.tensor([all_classes.index(int(y)) for y in labels_device.tolist()],
-                               device=self.device, dtype=torch.long)
-        # Only Prompt changes; K/V projections and Global features are fixed for this Session.
-        with torch.no_grad():
-            tokens, token_weights, context_classes = self.memory.tensors(self.device)
-            if context_classes.tolist() != all_classes:
-                raise RuntimeError("Context prototype class order is invalid.")
-            class_keys, class_values = self.model.context.project_tokens(tokens)
-            query_keys, query_values = self.model.context.project_tokens(patches_device)
-            global_features = self.model.context.global_features(cls_device)
-            global_bank = self._global_bank(all_classes)
-            del tokens, patches_device
-        for epoch in range(int(self.args.epochs_new)):
-            self.model.train()
-            optimizer.zero_grad(set_to_none=True)
-            # Recompute attention with the current Prompt; never cache Prompt-dependent prototypes.
-            context_features, _ = self.model.context.aggregate(query_keys, query_values)
-            context_prototypes, _ = self.model.context.aggregate(class_keys, class_values, token_weights)
-            scores = self._scores(global_features, context_features, all_classes,
-                                  context_prototypes, global_bank=global_bank)
-            classification = F.cross_entropy(scores, targets)
-            current_old = context_prototypes[:len(old_classes)]
-            position = prototype_position_loss(current_old, old_birth)
-            current_old_relations = pairwise_cosine_matrix(current_old)
-            relation = prototype_relation_loss(
-                current_old_relations, old_reference_relations
+        if freeze_prompt:
+            # Skip the optimizer and all Prompt-dependent training, not just its nominal LR.
+            self._log({"stage": "incremental_skipped", "session": session,
+                       "reason": "base_prompt_frozen", "prompt_updates": 0})
+        else:
+            prompt = self.model.context.shared_prompt
+            optimizer = torch.optim.AdamW(
+                [prompt], lr=float(getattr(self.args, "continual_prompt_lr", 1e-4)),
+                weight_decay=float(getattr(self.args, "continual_prompt_weight_decay", 1e-4)),
             )
-            loss = classification + w_pos * position + w_rel * relation
-            if not torch.isfinite(loss):
-                raise FloatingPointError("Non-finite Incremental objective.")
-            loss.backward()
-            if prompt.grad is None or not torch.isfinite(prompt.grad).all():
-                raise FloatingPointError("Shared Prompt gradient is absent or non-finite.")
-            for name, parameter in self.model.named_parameters():
-                if name != "context.shared_prompt" and parameter.grad is not None:
-                    raise RuntimeError("Frozen parameter received gradient: " + name)
-            optimizer.step()
-            self._log({
-                "stage": "incremental_train", "session": session, "epoch": epoch + 1,
-                "loss": float(loss.detach()), "classification": float(classification.detach()),
-                "prototype_position": float(position.detach()),
-                "prototype_relation": float(relation.detach()),
-                "prompt_norm": float(prompt.detach().norm()),
-            })
-        del class_keys, class_values, query_keys, query_values, token_weights
+            w_pos = float(getattr(self.args, "continual_history_position_weight", 0.1))
+            w_rel = float(getattr(self.args, "continual_history_relation_weight", 0.1))
+            labels_device = cache["labels"].to(self.device)
+            cls_device = cache["cls"].to(self.device, dtype=torch.float32)
+            patches_device = cache["patches"].to(self.device, dtype=torch.float32)
+            targets = torch.tensor([all_classes.index(int(y)) for y in labels_device.tolist()],
+                                   device=self.device, dtype=torch.long)
+            # Only Prompt changes; K/V projections and Global features are fixed for this Session.
+            with torch.no_grad():
+                tokens, token_weights, context_classes = self.memory.tensors(self.device)
+                if context_classes.tolist() != all_classes:
+                    raise RuntimeError("Context prototype class order is invalid.")
+                class_keys, class_values = self.model.context.project_tokens(tokens)
+                query_keys, query_values = self.model.context.project_tokens(patches_device)
+                global_features = self.model.context.global_features(cls_device)
+                global_bank = self._global_bank(all_classes)
+                del tokens, patches_device
+            for epoch in range(int(self.args.epochs_new)):
+                self.model.train()
+                optimizer.zero_grad(set_to_none=True)
+                # Recompute attention with the current Prompt; never cache Prompt-dependent prototypes.
+                context_features, _ = self.model.context.aggregate(query_keys, query_values)
+                context_prototypes, _ = self.model.context.aggregate(class_keys, class_values, token_weights)
+                scores = self._scores(global_features, context_features, all_classes,
+                                      context_prototypes, global_bank=global_bank)
+                classification = F.cross_entropy(scores, targets)
+                current_old = context_prototypes[:len(old_classes)]
+                position = prototype_position_loss(current_old, old_birth)
+                current_old_relations = pairwise_cosine_matrix(current_old)
+                relation = prototype_relation_loss(
+                    current_old_relations, old_reference_relations
+                )
+                loss = classification + w_pos * position + w_rel * relation
+                if not torch.isfinite(loss):
+                    raise FloatingPointError("Non-finite Incremental objective.")
+                loss.backward()
+                if prompt.grad is None or not torch.isfinite(prompt.grad).all():
+                    raise FloatingPointError("Shared Prompt gradient is absent or non-finite.")
+                for name, parameter in self.model.named_parameters():
+                    if name != "context.shared_prompt" and parameter.grad is not None:
+                        raise RuntimeError("Frozen parameter received gradient: " + name)
+                optimizer.step()
+                self._log({
+                    "stage": "incremental_train", "session": session, "epoch": epoch + 1,
+                    "loss": float(loss.detach()), "classification": float(classification.detach()),
+                    "prototype_position": float(position.detach()),
+                    "prototype_relation": float(relation.detach()),
+                    "prompt_norm": float(prompt.detach().norm()),
+                })
+            del class_keys, class_values, query_keys, query_values, token_weights
         with torch.no_grad():
             classes, prototypes = self._context_prototypes()
             if [int(c) for c in classes.tolist()] != all_classes:
@@ -865,6 +887,8 @@ class ContinualVSMRFSCILTrainer:
             "elapsed_minutes": float(elapsed / 60.0),
             "prototype_memory_bytes": self.memory.memory_bytes(),
             "prototype_tokens_per_class": self.num_tokens,
+            "score_mode": getattr(self.args, "continual_score_mode", "fused"),
+            "prompt_adaptation_enabled": not bool(getattr(self.args, "continual_freeze_prompt", False)),
             "timings": self.timings,
         })
         self._log(summary)

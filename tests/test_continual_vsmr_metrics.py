@@ -34,10 +34,19 @@ class TestContinualVSMRSessionMetrics(unittest.TestCase):
         summary = summarize_session_metrics(records)
         self.assertAlmostEqual(summary["AA"], (0.90 + 0.80 + 0.60) / 3)
         self.assertAlmostEqual(summary["PD"], 0.90 - 0.60)
+        self.assertEqual(summary["ACC"], summary["AA"])
+        self.assertAlmostEqual(summary["HM_percent"], 72.0)
+        self.assertAlmostEqual(summary["final_session_accuracy_percent"], 60.0)
+        self.assertIn("HM = 72.00%", format_session_table(records))
         self.assertAlmostEqual(summary["AA_percent"], 76.6666666, places=4)
         self.assertAlmostEqual(summary["PD_percentage_points"], 30.0, places=6)
         self.assertIn("AA = 76.67%", format_session_table(records))
         self.assertIn("PD = 30.00 percentage points", format_session_table(records))
+
+    def test_harmonic_mean_zero_denominator(self):
+        summary = summarize_session_metrics([{"session": 0, "class_average_accuracy": 0.0,
+                                              "sample_accuracy": 0.0}])
+        self.assertEqual(summary["HM_percent"], 0.0)
 
     def test_summary_rejects_missing_or_repeated_sessions(self):
         with self.assertRaises(RuntimeError):

@@ -1,0 +1,109 @@
+"""Orchestration checks that run without CUDA, torch or real dataset images."""
+import contextlib
+import io
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+from types import SimpleNamespace
+
+from run_script import prompt_ablation as ab
+
+
+def fake_trainer(cmd, cwd=None, env=None, stdout=None, stderr=None, **kwargs):
+    if cmd[1] == "-c":  # CUDA probe only
+        return SimpleNamespace(returncode=0)
+    dataset = cmd[cmd.index("-dataset") + 1]
+    dest = Path(cmd[cmd.index("-out") + 1])
+    variant = dest.name
+    config = ab.expected_config(ab.arguments(["--epochs-base", "2", "--epochs-new", "1"]), dataset, variant)
+    assert env["CUDA_VISIBLE_DEVICES"] == config["gpu"]
+    run = dest / "fake_trainer"
+    run.mkdir()
+    config["calibration_config"] = ({"shots": 5, "reference_shots": 10, "query_shots": 15,
+                                      "way": config["way"]} if config["calibration_enabled"] else None)
+    ab.save_json(run / "config.json", config)
+    curve = [90.0] + [60.0] * (config["sessions"] - 1)
+    metrics = ab.calculate_metrics(curve)
+    ab.save_json(run / "summary.json", dict(metrics, session_ids=list(range(config["sessions"])),
+        session_class_average_accuracy_percent=curve, final_session_accuracy_percent=60.0))
+    for name in ("session_metrics.csv", "summary.txt", "session_metrics.json"):
+        (run / name).write_text("synthetic test only", encoding="utf-8")
+    logs = [{"stage": "base_train", "epoch": e} for e in (1, 2)]
+    if config["calibration_enabled"]:
+        logs.append({"stage": "calibration_selected", "selected_step": 0})
+    for s in range(1, config["sessions"]):
+        logs.append({"stage": "incremental_skipped", "session": s, "prompt_updates": 0}
+                    if config["continual_freeze_prompt"] else
+                    {"stage": "incremental_train", "session": s, "epoch": 1})
+    (run / "metrics.jsonl").write_text("".join(json.dumps(x) + "\n" for x in logs), encoding="utf-8")
+    if variant == "full":
+        for name in ("base", "final", *(f"S{s}" for s in range(1, config["sessions"]))):
+            (run / f"continual_vsmr_{name}.pth").write_bytes(b"synthetic checkpoint")
+    return SimpleNamespace(returncode=0)
+
+
+class TestAblationRunner(unittest.TestCase):
+    def test_commands_gpu_modes_and_weight_policy(self):
+        args = ab.arguments([])
+        self.assertEqual((args.epochs_base, args.epochs_new, args.seed, args.batch_size, args.query_shots),
+                         (50, 20, 1, 128, 15))
+        for dataset, gpu in (("mini_imagenet", 1), ("cifar100", 3), ("cub200", 4)):
+            self.assertEqual(ab.gpu_env(dataset)["CUDA_VISIBLE_DEVICES"], str(gpu))
+            for variant, (mode, calibration, adaptation, history) in ab.VARIANTS.items():
+                cmd = ab.command(args, dataset, variant, Path("/tmp/example"))
+                self.assertEqual(cmd[cmd.index("-gpu") + 1], str(gpu))
+                self.assertEqual(cmd[cmd.index("--continual_score_mode") + 1], mode)
+                self.assertEqual("--continual_calibration" in cmd, calibration)
+                self.assertEqual("--continual_freeze_prompt" in cmd, not adaptation)
+                self.assertEqual("--continual_skip_checkpoint" in cmd, variant != "full")
+                for key in ("--continual_history_position_weight", "--continual_history_relation_weight"):
+                    self.assertEqual(float(cmd[cmd.index(key) + 1]), 0.1 if history else 0.0)
+
+    def test_metrics(self):
+        result = ab.calculate_metrics([90, 80, 60])
+        self.assertAlmostEqual(result["ACC_percent"], 230 / 3)
+        self.assertEqual(result["HM_percent"], 72)
+        self.assertEqual(result["PD_percentage_points"], 30)
+        self.assertEqual(ab.calculate_metrics([0, 0])["HM_percent"], 0)
+        with self.assertRaises(ValueError):
+            ab.calculate_metrics([float("nan")])
+
+    def test_dry_run_has_18_commands_and_no_output_directory(self):
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d) / "dry"
+            target = io.StringIO()
+            with contextlib.redirect_stdout(target):
+                self.assertEqual(ab.main(["--dry-run", "--out", str(out)]), 0)
+            lines = target.getvalue().splitlines()
+            self.assertEqual(len(lines), 18)
+            for gpu in (1, 3, 4):
+                self.assertEqual(sum(l.startswith(f"CUDA_VISIBLE_DEVICES={gpu} ") for l in lines), 6)
+            self.assertFalse(out.exists())
+
+    def test_simulated_all_18_outputs_and_rejects_bad_results(self):
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d) / "run"
+            with patch.object(ab, "git_head", return_value="synthetic"), patch.object(
+                    ab.subprocess, "run", side_effect=fake_trainer), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(ab.main(["--epochs-base", "2", "--epochs-new", "1", "--out", str(out)]), 0)
+            rows = json.loads((out / "ablation_results.json").read_text())
+            self.assertEqual(len(rows), 18)
+            self.assertTrue(all(r["status"] == "complete" for r in rows))
+            for dataset in ab.DATASETS:
+                self.assertEqual(sum(r["dataset"] == dataset for r in rows), 6)
+                self.assertTrue((out / dataset / "ablation_results.csv").is_file())
+            args = ab.arguments(["--epochs-base", "2", "--epochs-new", "1"])
+            dest = out / "cub200" / "wo_global"
+            run = dest / "fake_trainer"
+            p = run / "summary.json"
+            bad = json.loads(p.read_text())
+            bad["session_ids"].pop()
+            ab.save_json(p, bad)
+            with self.assertRaisesRegex(ValueError, "incomplete"):
+                ab.summarize(args, "cub200", "wo_global", dest)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -53,3 +53,17 @@ CUB-200 baseline. M=2 retains the multi-centre setting; it is not claimed to
 maximize accuracy. The sweep scripts are no longer part of this branch's working tree. For reproducibility, see the [archived sweep revision](https://github.com/ShellyLLL/Prompt-FSCIL/tree/35b391c1ffa9195c212d60abce10d9474522446a/run_script).
 See [V1.1 release and validation notes](docs/PROMPT_V1_1.md) for the three
 dataset commands, performance changes, and checkpoint compatibility.
+
+## Formal ablation experiments (feature/prompt-test)
+
+```bash
+python run_script/prompt_ablation.py --dry-run
+python -u run_script/prompt_ablation.py
+```
+
+The six variants run sequentially per dataset; miniImageNet uses physical GPU 1,
+CIFAR-100 GPU 3, and CUB-200 GPU 4 concurrently. All use official complete
+sessions, and only Full Model writes checkpoints. ACC (AA), HM, PD and final
+accuracy are written to individual reports and the merged CSV/JSON. See
+[ablation instructions](docs/PROMPT_ABLATION.md) for the variant definitions,
+log locations, strict validation and single-dataset commands.
