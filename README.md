@@ -41,8 +41,10 @@ The entry point exposes only parameters used by Continual VSMR-Prompt V1.1,
 the optional BCMPC stage, the FSCIL dataset protocol, and runtime control.
 
 For the thesis candidate, explicitly enable `--continual_calibration`. The
-fixed starting protocol is seed=1, Base/Incremental epochs=10/5, M=2,
-feature/evaluation batch size=64, and calibration Support/Reference/Query=5/10/5.
+fixed starting protocol is seed=1, Base/Incremental epochs=50/20, M=2,
+feature/evaluation batch size=128, and calibration Support/Reference/Query=5/10/15.
+The earlier sensitivity runs on `feature/prompt-test` used 10/5 epochs,
+feature/evaluation batch size 64, and 5 Query images.
 Calibration weights (mean/variance/query/prior) are 1/0.1/1/0.001, and the
 historical position/relation weights are 0.1/0.1. EB and additive log-variance
 with `epsilon=1e-5` remain unchanged. The baseline remains opt-in-free (no

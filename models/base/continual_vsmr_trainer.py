@@ -57,9 +57,9 @@ class ContinualVSMRFSCILTrainer:
         # fixed here and are not exposed as experiment-time architecture options.
         args.vit = True
         args.clip = False
-        args.batch_size_base = int(getattr(args, "continual_feature_batch_size", 64))
+        args.batch_size_base = int(getattr(args, "continual_feature_batch_size", 128))
         args.batch_size_new = 0
-        args.test_batch_size = int(getattr(args, "continual_eval_batch_size", 64))
+        args.test_batch_size = int(getattr(args, "continual_eval_batch_size", 128))
         self.args = set_up_datasets(args)
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         self.seed = max(0, int(getattr(args, "seed", 1)))
@@ -120,10 +120,10 @@ class ContinualVSMRFSCILTrainer:
             "epochs_base": int(self.args.epochs_base),
             "epochs_new": int(self.args.epochs_new),
             "continual_feature_batch_size": int(getattr(
-                self.args, "continual_feature_batch_size", 64
+                self.args, "continual_feature_batch_size", 128
             )),
             "continual_eval_batch_size": int(getattr(
-                self.args, "continual_eval_batch_size", 64
+                self.args, "continual_eval_batch_size", 128
             )),
             "continual_kmeans_iterations": self.kmeans_iterations,
             "continual_num_tokens": self.num_tokens,
@@ -216,7 +216,7 @@ class ContinualVSMRFSCILTrainer:
             raise RuntimeError("Dataset must expose a transform.")
         dataset.transform = self._eval_transform()
         loader = self._loader(
-            dataset, batch_size or int(getattr(self.args, "continual_feature_batch_size", 64))
+            dataset, batch_size or int(getattr(self.args, "continual_feature_batch_size", 128))
         )
         size = len(dataset)
         cls_cache = patch_cache = labels_cache = None
@@ -308,7 +308,7 @@ class ContinualVSMRFSCILTrainer:
             num_tokens=self.num_tokens, iterations=self.kmeans_iterations,
             seed=self.seed, device=self.device, logit_scale=self.logit_scale, log=self._log,
             base_token_means=base_token_means,
-            query_batch_size=int(getattr(self.args, "continual_feature_batch_size", 64)),
+            query_batch_size=int(getattr(self.args, "continual_feature_batch_size", 128)),
         )
         self.calibration_metadata["base_classes"] = list(self.classes)
         self.calibrated_class_ids = []
@@ -463,7 +463,7 @@ class ContinualVSMRFSCILTrainer:
         )
         epochs = int(self.args.epochs_base)
         scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=max(1, epochs))
-        batch_size = int(getattr(self.args, "continual_feature_batch_size", 64))
+        batch_size = int(getattr(self.args, "continual_feature_batch_size", 128))
         labels_device = labels.to(self.device)
         classes_device = torch.tensor(expected, device=self.device)
         # Global prototypes are differentiable means of the full Base set.
@@ -668,7 +668,7 @@ class ContinualVSMRFSCILTrainer:
             raise RuntimeError("Test dataset must expose a transform.")
         testset.transform = self._eval_transform()
         loader = self._loader(
-            testset, int(getattr(self.args, "continual_eval_batch_size", 64))
+            testset, int(getattr(self.args, "continual_eval_batch_size", 128))
         )
         classes, context_prototypes = self._context_prototypes()
         class_list = classes.tolist()

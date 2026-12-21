@@ -21,7 +21,7 @@ loss and incremental position/relation losses are unchanged.
    Patch observations. Validation classes do not contribute to these statistics.
 4. Sample training episodes only from the training pool, including pseudo-new
    and pseudo-old classes. Per class, sample disjoint Support / Reference /
-   Query image indices (defaults 5 / 10 / 5). Independently cluster new-class
+   Query image indices (defaults 5 / 10 / 15). Independently cluster new-class
    Support and Reference patches into M tokens (default 2). Pseudo-old candidates use the
    pooled Support + Reference images and remain uncalibrated. Their Query images
    are disjoint from the candidate construction images.
@@ -84,15 +84,15 @@ way after dataset setup; pseudo-old way defaults to 5. The validation pool
 uses at least 20% (subject to rounding and episode capacity). Each pool
 needs at least pseudo-new way + pseudo-old way classes. Each participating class needs at least
 `shot + reference_shots + query_shots` distinct training images. With defaults,
-that is **20 images per class**, which must be checked on the actual split.
+that is **30 images per class**, which must be checked on the actual split.
 Insufficient data raises an explicit error before feature extraction when dataset target metadata is available. Set, for
-example, `--continual_calibration_query_shots 4` when the minimum is 19;
+example, `--continual_calibration_query_shots 14` when the minimum is 29;
 do not sample with replacement or use evaluation images to fill the deficit.
 Report any protocol changes in experiments.
 
 Other switches use the `--continual_calibration_` prefix: `episodes` (200),
 `validation_episodes` (10), `validate_every` (20), `way` (auto), `old_way` (5),
-`reference_shots` (10), `query_shots` (5), `validation_fraction` (0.2),
+`reference_shots` (10), `query_shots` (15), `validation_fraction` (0.2),
 `lr` (0.001), `mean_weight` (1), `variance_weight` (0.1), `query_weight` (1),
 `prior_weight` (0.001), and `log_scale_limit` (1.5). Set individual loss weights
 to zero for ablations. Class holdout selection remains Context Query CE for

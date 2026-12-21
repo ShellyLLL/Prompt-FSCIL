@@ -29,7 +29,7 @@ acceptance and microbenchmark results below retain their original settings.
 | `calibration_way` | auto | Dataset incremental way (explicit integer overrides it) |
 | `calibration_old_way` | 5 | Pseudo-old classes |
 | `calibration_reference_shots` | 10 | Disjoint Reference images per class |
-| `calibration_query_shots` | 5 | Disjoint Query images; change explicitly if insufficient data |
+| `calibration_query_shots` | 15 | Disjoint Query images; change explicitly if insufficient data |
 | `calibration_prior_weight` | 0.001 | EB or identity regularizer; `none` forces effective weight zero |
 
 Support shots follow the real dataset protocol. Base metadata is checked
@@ -132,11 +132,11 @@ python -m unittest discover -s tests -p 'test_continual_vsmr*.py' -v
 ## Three dataset commands
 
 The three conventional FSCIL datasets are CUB-200, CIFAR-100 and miniImageNet.
-The formal configuration uses seed=1, Base/Incremental epochs=10/5, M=2,
-feature/evaluation batch sizes=64, and 5/10/5 disjoint Support/Reference/Query
-images per class, matching the official sweep launcher defaults (with epochs
-and M set to the completed experiment values). Actual data feasibility must
-be checked on the training server. For fair comparisons use identical settings
+The formal configuration uses seed=1, Base/Incremental epochs=50/20, M=2,
+feature/evaluation batch sizes=128, and 5/10/15 disjoint Support/Reference/Query
+images per class. The historical sensitivity runs on `feature/prompt-test`
+used 10/5 epochs, batch size 64, and 5 Query images. The formal calibration
+protocol needs at least 30 Base training images per participating class. For fair comparisons use identical settings
 and splits for the baseline, Identity, None and EB ablations within each dataset.
 Auto Way is explicitly resolved below (10, 5, 5).
 
@@ -145,12 +145,12 @@ export FSCIL_DATA_ROOT=/data/lx/fscil/data
 export FSCIL_INDEX_LIST_ROOT="$FSCIL_DATA_ROOT/index_list"
 COMMON=(--method continual_vsmr -dataroot "$FSCIL_DATA_ROOT" \
   --index_list_root "$FSCIL_INDEX_LIST_ROOT" -gpu 0 -seed 1 \
-  -epochs_base 10 -epochs_new 5 -num_workers 4 \
+  -epochs_base 50 -epochs_new 20 -num_workers 4 \
   --continual_num_tokens 2 --continual_calibration \
-  --continual_feature_batch_size 64 --continual_eval_batch_size 64 \
+  --continual_feature_batch_size 128 --continual_eval_batch_size 128 \
   --continual_calibration_prior eb --continual_calibration_variance_mode additive \
   --continual_calibration_variance_eps 1e-5 \
-  --continual_calibration_reference_shots 10 --continual_calibration_query_shots 5 \
+  --continual_calibration_reference_shots 10 --continual_calibration_query_shots 15 \
   --continual_calibration_old_way 5)
 python train.py "${COMMON[@]}" -dataset cub200 --continual_calibration_way 10 -out Prompt_V11_CUB_EB_M2
 python train.py "${COMMON[@]}" -dataset cifar100 --continual_calibration_way 5 -out Prompt_V11_CIFAR_EB_M2

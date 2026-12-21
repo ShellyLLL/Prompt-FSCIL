@@ -22,7 +22,7 @@ from .continual_vsmr_calibration import (
 class CalibrationConfig:
     shots: int = 5
     reference_shots: int = 10
-    query_shots: int = 5
+    query_shots: int = 15
     way: int = 5
     old_way: int = 5
     episodes: int = 200

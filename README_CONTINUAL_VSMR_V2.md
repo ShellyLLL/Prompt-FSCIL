@@ -105,8 +105,8 @@ selector or scratch initialization. Class memory capacity M is configurable
 | Option | Default | Meaning |
 |---|---:|---|
 | `seed` | 1 | Random seed |
-| `epochs_base` | 10 | Base training epochs |
-| `epochs_new` | 5 | Incremental training epochs per session |
+| `epochs_base` | 50 | Base training epochs |
+| `epochs_new` | 20 | Incremental training epochs per session |
 | `continual_num_tokens` | 2 | Weighted prototype centres per class |
 | `continual_kmeans_iterations` | 10 | Spherical K-means iterations |
 | `continual_prompt_lr` | 1e-4 | Incremental shared-Prompt learning rate |
@@ -114,8 +114,8 @@ selector or scratch initialization. Class memory capacity M is configurable
 | `continual_history_position_weight` | 0.1 | Birth-prototype position constraint |
 | `continual_history_relation_weight` | 0.1 | Session-level relation constraint |
 | `continual_global_init` | 0.5 | Initial Global score fusion coefficient |
-| `continual_feature_batch_size` | 64 | Frozen-feature extraction / Base query batch |
-| `continual_eval_batch_size` | 64 | Evaluation batch size |
+| `continual_feature_batch_size` | 128 | Frozen-feature extraction / Base query batch |
+| `continual_eval_batch_size` | 128 | Evaluation batch size |
 
 ## Architecture checks (before any real dataset acceptance)
 

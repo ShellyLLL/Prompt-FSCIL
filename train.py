@@ -35,8 +35,8 @@ def get_command_line_parser():
     parser.add_argument("-out", type=str, default="ContinualVSMR")
 
     # Base-session optimization and shared visual Prompt mapping.
-    parser.add_argument("-epochs_base", type=int, default=10)
-    parser.add_argument("-epochs_new", type=int, default=5)
+    parser.add_argument("-epochs_base", type=int, default=50)
+    parser.add_argument("-epochs_new", type=int, default=20)
     parser.add_argument("--vsmr_prompt_temperature", type=float, default=1.0)
     parser.add_argument("--vsmr_lr", type=float, default=2e-4)
     parser.add_argument("--vsmr_weight_decay", type=float, default=1e-4)
@@ -50,8 +50,8 @@ def get_command_line_parser():
     parser.add_argument("--continual_history_position_weight", type=float, default=0.1)
     parser.add_argument("--continual_history_relation_weight", type=float, default=0.1)
     parser.add_argument("--continual_global_init", type=float, default=0.5)
-    parser.add_argument("--continual_feature_batch_size", type=int, default=64)
-    parser.add_argument("--continual_eval_batch_size", type=int, default=64)
+    parser.add_argument("--continual_feature_batch_size", type=int, default=128)
+    parser.add_argument("--continual_eval_batch_size", type=int, default=128)
 
     # Optional Base-only BCMPC training and one-time novel-prototype calibration.
     parser.add_argument(
@@ -60,7 +60,7 @@ def get_command_line_parser():
         help="Fit BCMPC on class-disjoint Base episodes and calibrate each novel class once.",
     )
     parser.add_argument("--continual_calibration_reference_shots", type=int, default=10)
-    parser.add_argument("--continual_calibration_query_shots", type=int, default=5)
+    parser.add_argument("--continual_calibration_query_shots", type=int, default=15)
     parser.add_argument("--continual_calibration_way", type=int, default=None,
                         help="Defaults to the real incremental way after dataset setup.")
     parser.add_argument("--continual_calibration_old_way", type=int, default=5)
