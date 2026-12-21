@@ -43,7 +43,7 @@ def get_command_line_parser():
     parser.add_argument("--vsmr_logit_scale", type=float, default=16.0)
 
     # Configurable class memory; one capacity across all stages.
-    parser.add_argument("--continual_num_tokens", type=int, default=16)
+    parser.add_argument("--continual_num_tokens", type=int, default=2)
     parser.add_argument("--continual_kmeans_iterations", type=int, default=10)
     parser.add_argument("--continual_prompt_lr", type=float, default=1e-4)
     parser.add_argument("--continual_prompt_weight_decay", type=float, default=1e-4)

@@ -22,7 +22,7 @@ loss and incremental position/relation losses are unchanged.
 4. Sample training episodes only from the training pool, including pseudo-new
    and pseudo-old classes. Per class, sample disjoint Support / Reference /
    Query image indices (defaults 5 / 10 / 15). Independently cluster new-class
-   Support and Reference patches into M tokens (default 16). Pseudo-old candidates use the
+   Support and Reference patches into M tokens (default 2). Pseudo-old candidates use the
    pooled Support + Reference images and remain uncalibrated. Their Query images
    are disjoint from the candidate construction images.
 5. Freeze **every VSMR parameter, including Prompt**. Update only the shared
@@ -84,7 +84,7 @@ way after dataset setup; pseudo-old way defaults to 5. The validation pool
 uses at least 20% (subject to rounding and episode capacity). Each pool
 needs at least pseudo-new way + pseudo-old way classes. Each participating class needs at least
 `shot + reference_shots + query_shots` distinct training images. With defaults,
-that is **30 images per class**, which is not guaranteed by every CUB split.
+that is **30 images per class**, which must be checked on the actual split.
 Insufficient data raises an explicit error before feature extraction when dataset target metadata is available. Set, for
 example, `--continual_calibration_query_shots 14` when the minimum is 29;
 do not sample with replacement or use evaluation images to fill the deficit.

@@ -20,14 +20,15 @@ ARGS = [
     "-gpu", "0",
     "-seed", "1",
     "-epochs_base", "50",
-    "-epochs_new", "10",
+    "-epochs_new", "20",
     "-num_workers", "4",
+    "--continual_num_tokens", "2",
     "--continual_kmeans_iterations", "10",
     "--continual_history_position_weight", "0.1",
     "--continual_history_relation_weight", "0.1",
     "--continual_feature_batch_size", "128",
     "--continual_eval_batch_size", "128",
-    "-out", "ContinualVSMR_ImageNet21K",
+    "-out", "ContinualVSMR_ImageNet21K_M2_no_calibration",
 ]
 
 if __name__ == "__main__":

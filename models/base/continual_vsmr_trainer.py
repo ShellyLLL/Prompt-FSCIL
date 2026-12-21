@@ -64,7 +64,7 @@ class ContinualVSMRFSCILTrainer:
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         self.seed = max(0, int(getattr(args, "seed", 1)))
         self._seed_everything(self.seed)
-        self.num_tokens = int(getattr(args, "continual_num_tokens", 16))
+        self.num_tokens = int(getattr(args, "continual_num_tokens", 2))
         self.kmeans_iterations = int(getattr(args, "continual_kmeans_iterations", 10))
         self.logit_scale = float(getattr(args, "vsmr_logit_scale", 16.0))
         self._validate_config()

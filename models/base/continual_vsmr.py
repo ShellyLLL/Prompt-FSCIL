@@ -11,7 +11,7 @@ import torch.nn.functional as F
 class ClassPrototypeMemory:
     """CPU FP16 memory containing M visual tokens and weights per class."""
 
-    def __init__(self, num_tokens=16):
+    def __init__(self, num_tokens=2):
         self.num_tokens = int(num_tokens)
         if self.num_tokens < 1:
             raise ValueError("num_tokens must be positive.")

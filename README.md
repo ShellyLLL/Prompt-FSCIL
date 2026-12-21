@@ -16,7 +16,7 @@ The architecture consists of:
 - Optional BCMPC channel-wise calibration of novel class prototypes.
 
 The backbone is fixed in code. There is no ImageNet-1K selector, scratch
-initialization option, or runtime backbone switch. The class-memory size M defaults to 16 and is configurable via
+initialization option, or runtime backbone switch. The class-memory size M defaults to 2 and is configurable via
 `--continual_num_tokens`. The same M is used in all training stages.
 
 Persistent class memory stores aggregate class-level tokens, not historical
@@ -32,14 +32,24 @@ Set `FSCIL_DATA_ROOT` and, if needed, `FSCIL_INDEX_LIST_ROOT`, then run:
 ```bash
 python -m py_compile train.py models/base/continual_vsmr.py models/base/continual_vsmr_calibration.py models/base/continual_vsmr_calibration_training.py models/base/continual_vsmr_metrics.py models/base/continual_vsmr_model.py models/base/continual_vsmr_trainer.py models/base/vsmr_modules.py
 python -m unittest discover -s tests -p 'test_continual_vsmr*.py' -v
-python run_script/vsmr_cub200.py
+python train.py -dataset cub200 --continual_calibration -out Prompt_CUB_M2
+python train.py -dataset cifar100 --continual_calibration -out Prompt_CIFAR_M2
+python train.py -dataset mini_imagenet --continual_calibration -out Prompt_Mini_M2
 ```
 
 The entry point exposes only parameters used by Continual VSMR-Prompt V1.1,
 the optional BCMPC stage, the FSCIL dataset protocol, and runtime control.
 
 For the thesis candidate, explicitly enable `--continual_calibration`. The
-new defaults within calibration are EB and additive log-variance with
-`epsilon=1e-5`. The baseline remains opt-in-free (no calibration flag).
+fixed starting protocol is seed=1, Base/Incremental epochs=50/20, M=2,
+feature/evaluation batch size=128, and calibration Support/Reference/Query=5/10/15.
+The earlier sensitivity runs on `feature/prompt-test` used 10/5 epochs,
+feature/evaluation batch size 64, and 5 Query images.
+Calibration weights (mean/variance/query/prior) are 1/0.1/1/0.001, and the
+historical position/relation weights are 0.1/0.1. EB and additive log-variance
+with `epsilon=1e-5` remain unchanged. The baseline remains opt-in-free (no
+calibration flag); `python run_script/vsmr_cub200.py` launches that matched
+CUB-200 baseline. M=2 retains the multi-centre setting; it is not claimed to
+maximize accuracy. The sweep scripts are no longer part of this branch's working tree. For reproducibility, see the [archived sweep revision](https://github.com/ShellyLLL/Prompt-FSCIL/tree/35b391c1ffa9195c212d60abce10d9474522446a/run_script).
 See [V1.1 release and validation notes](docs/PROMPT_V1_1.md) for the three
 dataset commands, performance changes, and checkpoint compatibility.
