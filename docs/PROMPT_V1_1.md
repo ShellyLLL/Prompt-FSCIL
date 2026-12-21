@@ -16,9 +16,12 @@ class calibration remain intact. No sample-level replay is introduced.
 
 ## Effective configuration
 
+The table reflects the current formal experiment defaults; the historical
+acceptance and microbenchmark results below retain their original settings.
+
 | CLI (prefix `--continual_`) | Default | Semantics |
 |---|---:|---|
-| `num_tokens` | 16 | Same M for Base, episodic calibration, real increments and checkpoint |
+| `num_tokens` | 2 | Same M for Base, episodic calibration, real increments and checkpoint |
 | `calibration` | off | Explicit opt-in; no flag runs the unchanged baseline architecture |
 | `calibration_prior` | eb | `eb`, `identity`, `none` |
 | `calibration_variance_mode` | additive | `log(v + eps)` or legacy `clamp` |
@@ -26,7 +29,7 @@ class calibration remain intact. No sample-level replay is introduced.
 | `calibration_way` | auto | Dataset incremental way (explicit integer overrides it) |
 | `calibration_old_way` | 5 | Pseudo-old classes |
 | `calibration_reference_shots` | 10 | Disjoint Reference images per class |
-| `calibration_query_shots` | 15 | Disjoint Query images; change explicitly if insufficient data |
+| `calibration_query_shots` | 5 | Disjoint Query images; change explicitly if insufficient data |
 | `calibration_prior_weight` | 0.001 | EB or identity regularizer; `none` forces effective weight zero |
 
 Support shots follow the real dataset protocol. Base metadata is checked
@@ -128,35 +131,36 @@ python -m unittest discover -s tests -p 'test_continual_vsmr*.py' -v
 
 ## Three dataset commands
 
-The three conventional FSCIL datasets selected here are CUB-200, CIFAR-100
-and miniImageNet. The example uses 5/10/10 for all three (explicit Query=10
-rather than changing the code's default 15), reducing episode cost and the
-minimum requirement to 25 independent training images/class. Actual split
-feasibility has not been checked; if the preflight fails, correct the protocol
-explicitly without using test images. For fair comparisons use identical
-settings and splits for the baseline, Identity, None and EB ablations within
-each dataset. Auto Way is explicitly resolved below (10, 5, 5).
+The three conventional FSCIL datasets are CUB-200, CIFAR-100 and miniImageNet.
+The formal configuration uses seed=1, Base/Incremental epochs=10/5, M=2,
+feature/evaluation batch sizes=64, and 5/10/5 disjoint Support/Reference/Query
+images per class, matching the official sweep launcher defaults (with epochs
+and M set to the completed experiment values). Actual data feasibility must
+be checked on the training server. For fair comparisons use identical settings
+and splits for the baseline, Identity, None and EB ablations within each dataset.
+Auto Way is explicitly resolved below (10, 5, 5).
 
 ```bash
 export FSCIL_DATA_ROOT=/data/lx/fscil/data
 export FSCIL_INDEX_LIST_ROOT="$FSCIL_DATA_ROOT/index_list"
 COMMON=(--method continual_vsmr -dataroot "$FSCIL_DATA_ROOT" \
   --index_list_root "$FSCIL_INDEX_LIST_ROOT" -gpu 0 -seed 1 \
-  -epochs_base 50 -epochs_new 20 -num_workers 4 \
-  --continual_num_tokens 16 --continual_calibration \
+  -epochs_base 10 -epochs_new 5 -num_workers 4 \
+  --continual_num_tokens 2 --continual_calibration \
+  --continual_feature_batch_size 64 --continual_eval_batch_size 64 \
   --continual_calibration_prior eb --continual_calibration_variance_mode additive \
   --continual_calibration_variance_eps 1e-5 \
-  --continual_calibration_reference_shots 10 --continual_calibration_query_shots 10 \
+  --continual_calibration_reference_shots 10 --continual_calibration_query_shots 5 \
   --continual_calibration_old_way 5)
-python train.py "${COMMON[@]}" -dataset cub200 --continual_calibration_way 10 -out Prompt_V11_CUB_EB_M16
-python train.py "${COMMON[@]}" -dataset cifar100 --continual_calibration_way 5 -out Prompt_V11_CIFAR_EB_M16
-python train.py "${COMMON[@]}" -dataset mini_imagenet --continual_calibration_way 5 -out Prompt_V11_Mini_EB_M16
+python train.py "${COMMON[@]}" -dataset cub200 --continual_calibration_way 10 -out Prompt_V11_CUB_EB_M2
+python train.py "${COMMON[@]}" -dataset cifar100 --continual_calibration_way 5 -out Prompt_V11_CIFAR_EB_M2
+python train.py "${COMMON[@]}" -dataset mini_imagenet --continual_calibration_way 5 -out Prompt_V11_Mini_EB_M2
 ```
 
 For a smoke run append `-epochs_base 2 -epochs_new 1` and
 `--continual_calibration_episodes 5 --continual_calibration_validation_episodes 2
 --continual_calibration_validate_every 1` (use a distinct output name). It still
 runs all Sessions. Repeated options are resolved by argparse using the last
-value. For M sensitivity change M and retrain from Base; compare 4/8/16/32/64,
-with 1 as a single-center degeneration. These are starting values only, not
-claims of empirical optimality.
+value. The completed M and loss-weight sweep launchers remain on
+`feature/prompt-test`; no sweep runner is required on this branch. M=2
+retains multi-centre modelling and is not an empirical optimum claim.

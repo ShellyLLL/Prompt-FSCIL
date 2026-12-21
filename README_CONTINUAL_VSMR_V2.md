@@ -100,19 +100,22 @@ in persistent checkpoints.
 
 The frozen ImageNet-21K ViT-B/16 backbone is fixed. There is no ImageNet-1K
 selector or scratch initialization. Class memory capacity M is configurable
-(default 16); changing M requires retraining from Base.
+(default 2); changing M requires retraining from Base.
 
 | Option | Default | Meaning |
 |---|---:|---|
-| `continual_num_tokens` | 16 | Weighted prototype centres per class |
+| `seed` | 1 | Random seed |
+| `epochs_base` | 10 | Base training epochs |
+| `epochs_new` | 5 | Incremental training epochs per session |
+| `continual_num_tokens` | 2 | Weighted prototype centres per class |
 | `continual_kmeans_iterations` | 10 | Spherical K-means iterations |
 | `continual_prompt_lr` | 1e-4 | Incremental shared-Prompt learning rate |
 | `continual_prompt_weight_decay` | 1e-4 | Incremental Prompt weight decay |
 | `continual_history_position_weight` | 0.1 | Birth-prototype position constraint |
 | `continual_history_relation_weight` | 0.1 | Session-level relation constraint |
 | `continual_global_init` | 0.5 | Initial Global score fusion coefficient |
-| `continual_feature_batch_size` | 128 | Frozen-feature extraction / Base query batch |
-| `continual_eval_batch_size` | 128 | Evaluation batch size |
+| `continual_feature_batch_size` | 64 | Frozen-feature extraction / Base query batch |
+| `continual_eval_batch_size` | 64 | Evaluation batch size |
 
 ## Architecture checks (before any real dataset acceptance)
 

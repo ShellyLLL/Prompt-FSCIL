@@ -24,11 +24,22 @@ class TestV11Configuration(unittest.TestCase):
         parser = get_command_line_parser()
         args = parser.parse_args([])
         self.assertFalse(args.continual_calibration)
-        self.assertEqual(args.continual_num_tokens, 16)
+        self.assertEqual(args.continual_num_tokens, 2)
+        self.assertEqual((args.epochs_base, args.epochs_new, args.seed), (10, 5, 1))
+        self.assertEqual((args.continual_feature_batch_size, args.continual_eval_batch_size), (64, 64))
+        self.assertEqual((args.continual_history_position_weight, args.continual_history_relation_weight),
+                         (0.1, 0.1))
         args.way, args.shot = 10, 5
         cfg = ct.CalibrationConfig.from_args(args)
         self.assertEqual((cfg.prior, cfg.variance_mode, cfg.variance_eps, cfg.way),
                          ("eb", "additive", 1e-5, 10))
+        self.assertEqual((cfg.shots, cfg.reference_shots, cfg.query_shots), (5, 10, 5))
+        self.assertEqual((cfg.mean_weight, cfg.variance_weight, cfg.query_weight, cfg.prior_weight),
+                         (1.0, 0.1, 1.0, 0.001))
+        self.assertEqual(ct.CalibrationConfig().query_shots, cfg.query_shots)
+        self.assertEqual(ClassPrototypeMemory().num_tokens, args.continual_num_tokens)
+        full = parser.parse_args(["--continual_calibration"])
+        self.assertTrue(full.continual_calibration)
         args = parser.parse_args(["--continual_calibration_way", "5",
                                   "--continual_calibration_prior", "none"])
         args.way = 10
