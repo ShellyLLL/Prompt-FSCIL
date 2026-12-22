@@ -53,9 +53,9 @@ python -u run_script/prompt_ablation.py --dataset cub200 --variants full wo_cali
 
 | Data | Physical GPU | Official sessions |
 |---|---:|---|
-| miniImageNet | 1 | S0–S8 |
-| CIFAR-100 | 3 | S0–S8 |
-| CUB-200 | 4 | S0–S10 |
+| miniImageNet | 2 | S0–S8 |
+| CIFAR-100 | 4 | S0–S8 |
+| CUB-200 | 0 | S0–S10 |
 
 One worker per dataset runs six variants sequentially, so at most three
 training processes run simultaneously. GPU visibility is set before torch

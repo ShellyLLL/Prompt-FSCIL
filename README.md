@@ -61,8 +61,8 @@ python run_script/prompt_ablation.py --dry-run
 python -u run_script/prompt_ablation.py
 ```
 
-The six variants run sequentially per dataset; miniImageNet uses physical GPU 1,
-CIFAR-100 GPU 3, and CUB-200 GPU 4 concurrently. All use official complete
+The six variants run sequentially per dataset; miniImageNet uses physical GPU 2,
+CIFAR-100 GPU 4, and CUB-200 GPU 0 concurrently. All use official complete
 sessions, and only Full Model writes checkpoints. ACC (AA), HM, PD and final
 accuracy are written to individual reports and the merged CSV/JSON. See
 [ablation instructions](docs/PROMPT_ABLATION.md) for the variant definitions,

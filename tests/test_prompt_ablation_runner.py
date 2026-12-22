@@ -50,7 +50,7 @@ class TestAblationRunner(unittest.TestCase):
         args = ab.arguments([])
         self.assertEqual((args.epochs_base, args.epochs_new, args.seed, args.batch_size, args.query_shots),
                          (50, 20, 1, 128, 15))
-        for dataset, gpu in (("mini_imagenet", 1), ("cifar100", 3), ("cub200", 4)):
+        for dataset, gpu in (("mini_imagenet", 2), ("cifar100", 4), ("cub200", 0)):
             self.assertEqual(ab.gpu_env(dataset)["CUDA_VISIBLE_DEVICES"], str(gpu))
             for variant, (mode, calibration, adaptation, history) in ab.VARIANTS.items():
                 cmd = ab.command(args, dataset, variant, Path("/tmp/example"))
@@ -91,7 +91,7 @@ class TestAblationRunner(unittest.TestCase):
                 self.assertEqual(ab.main(["--dry-run", "--out", str(out)]), 0)
             lines = target.getvalue().splitlines()
             self.assertEqual(len(lines), 18)
-            for gpu in (1, 3, 4):
+            for gpu in (2, 4, 0):
                 self.assertEqual(sum(l.startswith(f"CUDA_VISIBLE_DEVICES={gpu} ") for l in lines), 6)
             self.assertFalse(out.exists())
 

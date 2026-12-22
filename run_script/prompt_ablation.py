@@ -18,7 +18,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 # dataset: (physical GPU, number of official sessions, incremental way)
-DATASETS = {"mini_imagenet": (1, 9, 5), "cifar100": (3, 9, 5), "cub200": (4, 11, 10)}
+DATASETS = {"mini_imagenet": (2, 9, 5), "cifar100": (4, 9, 5), "cub200": (0, 11, 10)}
 # name: (score mode, calibration, Prompt update, two historical penalties)
 VARIANTS = {
     "full": ("fused", True, True, True),
