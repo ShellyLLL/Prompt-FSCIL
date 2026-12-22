@@ -14,7 +14,7 @@ import torch.nn.functional as F
 from .continual_vsmr import spherical_kmeans
 from .continual_vsmr_calibration import (
     ChannelWisePrototypeCalibrator, empirical_bayes_channel_prior,
-    moment_losses_from_stats, weighted_token_moments,
+    moment_losses_from_stats, weighted_token_moments, support_channel_variance,
 )
 
 
@@ -193,7 +193,7 @@ def _prepare_episode(model, cache, episode, config,
         output = {key: torch.cat([o[key] for o in outputs])
                   for key in ("global_features", "context_features")}
         raw_prototypes, _ = model.context.project_and_aggregate(raw, weights)
-        # Fused scores are diagnostics only; context CE trains the calibrator.
+        # Frozen Global logits are shared by the objective and model selection.
         globals_ = []
         for split in splits:
             indices = torch.cat([split["support"], split["reference"]])
@@ -208,7 +208,10 @@ def _prepare_episode(model, cache, episode, config,
                                         torch.stack(reference_weights).to(device))
     raw_stats = weighted_token_moments(raw[:config.way], weights[:config.way])
     raw_errors = moment_losses_from_stats(raw_stats, ref_stats, config.variance_eps, config.variance_mode)
+    uncertainty = support_channel_variance(cache["patches"],
+                                           [s["support"] for s in splits[:config.way]])
     return dict(raw=raw, weights=weights, ref_stats=ref_stats, raw_stats=raw_stats,
+                support_variance=uncertainty.to(device),
                 raw_errors=raw_errors, query=output["context_features"], targets=targets,
                 global_scores=global_scores, raw_scores=raw_scores)
 
@@ -220,17 +223,26 @@ def _episode_objective(model, calibrator, cache, episode, config,
                                     iterations, seed, device, logit_scale, query_batch_size=query_batch_size)
     raw, weights = prepared["raw"], prepared["weights"]
     targets, global_scores, raw_scores = (prepared[k] for k in ("targets", "global_scores", "raw_scores"))
-    calibrated = calibrator(raw[:config.way])
+    support_var = prepared["support_variance"] if calibrator.base_within is not None else None
+    calibrated = calibrator(raw[:config.way], support_var)
     candidates = torch.cat([calibrated, raw[config.way:]], dim=0)
     prototypes, _ = model.context.project_and_aggregate(candidates, weights)
     scores = prepared["query"] @ prototypes.t() * logit_scale
-    query_loss = F.cross_entropy(scores, targets)
+    fused = model.fusion(global_scores, scores)
+    query_loss = F.cross_entropy(fused, targets)
     cal_stats = weighted_token_moments(calibrated, weights[:config.way])
     mean_loss, variance_loss = moment_losses_from_stats(cal_stats, prepared["ref_stats"],
                                                          config.variance_eps, config.variance_mode)
     prior_loss = calibrator.prior_loss() if config.prior != "none" else calibrated.new_zeros(())
-    weighted = dict(weighted_mean_loss=config.mean_weight * mean_loss,
-                    weighted_variance_loss=config.variance_weight * variance_loss,
+    # Angular error has no implicit 1/D factor and matches cosine inference.
+    # Weight log-variance matching by actual Reference centre dispersion.
+    # Preserve the original unscaled errors as diagnostics for comparisons.
+    ref_mean, ref_var = prepared["ref_stats"]
+    direction = 0.5 * (F.normalize(cal_stats[0], dim=-1) -
+                       F.normalize(ref_mean, dim=-1)).square().sum(-1).mean()
+    dispersion = ref_var.sum(-1).mean().detach()
+    weighted = dict(weighted_mean_loss=config.mean_weight * direction,
+                    weighted_variance_loss=config.variance_weight * dispersion * variance_loss,
                     weighted_query_loss=config.query_weight * query_loss,
                     weighted_prior_loss=config.effective_prior_weight * prior_loss)
     loss = sum(weighted.values())
@@ -238,13 +250,20 @@ def _episode_objective(model, calibrator, cache, episode, config,
         raw_mean, raw_var = prepared["raw_errors"]
         correct = scores.argmax(dim=-1) == targets
         novel = targets < config.way
-        fused = model.fusion(global_scores, scores.detach())
+        fused = fused.detach()
         raw_fused = model.fusion(global_scores, raw_scores)
         metrics = {
             "loss": loss.detach(), "mean_error": mean_loss.detach(),
             "log_variance_error": variance_loss.detach(),
             "raw_mean_error": raw_mean, "raw_log_variance_error": raw_var,
-            "context_query_ce": query_loss.detach(),
+            "context_query_ce": F.cross_entropy(scores, targets),
+            "fused_query_ce": query_loss.detach(),
+            "raw_fused_query_ce": F.cross_entropy(raw_fused, targets),
+            "new_fused_accuracy": (fused[novel].argmax(-1) == targets[novel]).float().mean(),
+            "old_fused_accuracy": (fused[~novel].argmax(-1) == targets[~novel]).float().mean(),
+            "direction_error": direction.detach(), "reference_dispersion": dispersion,
+            "mean_support_gate": (calibrator.support_gate(support_var).mean() if support_var is not None
+                                  else scores.new_ones(())),
             "raw_context_query_ce": F.cross_entropy(raw_scores, targets),
             "context_accuracy": correct.float().mean(),
             "new_context_accuracy": correct[novel].float().mean(),
@@ -308,10 +327,17 @@ def _move_prepared(prepared, device):
                   else value.to(device)) for key, value in prepared.items()}
 
 
+def improves_over_identity(candidate, best, identity):
+    """Rank fixed Base validation episodes only. Retain identity on CE ties."""
+    return (candidate["fused_query_ce"] < best["fused_query_ce"] - 1e-8
+            and candidate["fused_accuracy"] >= identity["fused_accuracy"] - 1e-7
+            and candidate["new_fused_accuracy"] >= identity["new_fused_accuracy"] - 1e-7)
+
+
 def fit_prototype_calibrator(model, cache, config, *, num_tokens=16, iterations=10,
                               seed=1, device="cpu", logit_scale=16.0, log=None, base_token_means=None,
                               query_batch_size=128):
-    """Fit on base-train classes and select by held-out Context query CE.
+    """Fit and select on the deployed scores using class-disjoint Base episodes.
 
     Identity is a selection candidate. Validation episodes repeat exactly at
     every selection step. The returned metadata contains no image features or
@@ -337,6 +363,7 @@ def fit_prototype_calibrator(model, cache, config, *, num_tokens=16, iterations=
         prior_diagnostics = _prior_diagnostics(details, config.log_scale_limit)
         emit(dict(prior_diagnostics, stage="calibration_statistics", prior=config.prior))
         calibrator.set_base_statistics(mean, prior)
+        calibrator.set_base_within(details["within"])
         optimizer = torch.optim.Adam(calibrator.parameters(), lr=config.lr)
 
         # Frozen mapping and fixed validation episodes: cluster/project once, not at every checkpoint.
@@ -390,7 +417,7 @@ def fit_prototype_calibrator(model, cache, config, *, num_tokens=16, iterations=
             emit(dict(metrics, stage="calibration_train", step=step, parameter_state="pre_optimizer_step"))
             if step % config.validate_every == 0 or step == config.episodes:
                 metrics = validate(step)
-                if metrics["context_query_ce"] < best_metrics["context_query_ce"]:
+                if improves_over_identity(metrics, best_metrics, baseline):
                     best_metrics, best_step = metrics, step
                     best_state = {k: v.detach().cpu().clone()
                                   for k, v in calibrator.state_dict().items()}
@@ -401,7 +428,9 @@ def fit_prototype_calibrator(model, cache, config, *, num_tokens=16, iterations=
             "version": 2, "config": asdict(config), "train_classes": train_classes,
             "validation_classes": validation_classes, "selected_step": best_step,
             "identity_validation": baseline, "selected_validation": best_metrics,
-            "selection_metric": "context_query_ce", "seed": int(seed),
+            "selection_metric": "fused_query_ce", "seed": int(seed),
+            "selection_guard": "nondecreasing fused and pseudo-new accuracy vs identity",
+            "support_conditioned": True,
             "num_tokens": int(num_tokens), "effective_prior_weight": config.effective_prior_weight,
             "variance_matching_degenerate": num_tokens == 1,
             "prior_diagnostics": prior_diagnostics,

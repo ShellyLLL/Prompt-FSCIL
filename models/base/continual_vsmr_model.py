@@ -17,6 +17,7 @@ class PromptGuidedVisualContext(nn.Module):
             raise ValueError("embed_dim and temperature must be positive.")
         self.embed_dim = int(embed_dim)
         self.temperature = float(temperature)
+        self.cosine_attention = True
         self.shared_prompt = nn.Parameter(torch.empty(1, self.embed_dim))
         nn.init.trunc_normal_(self.shared_prompt, std=0.02)
         self.query_projection = nn.Linear(self.embed_dim, self.embed_dim, bias=False)
@@ -27,7 +28,10 @@ class PromptGuidedVisualContext(nn.Module):
     def project_tokens(self, tokens):
         if tokens.ndim != 3 or tokens.shape[-1] != self.embed_dim or tokens.shape[1] < 1:
             raise ValueError("Expected non-empty token features [B,N,D].")
-        return self.key_projection(tokens), self.value_projection(tokens)
+        keys = self.key_projection(tokens)
+        if self.cosine_attention:
+            keys = F.normalize(keys.float(), dim=-1)
+        return keys, self.value_projection(tokens)
 
     def aggregate(self, keys, values, weights=None):
         if keys.ndim != 3 or values.shape != keys.shape:
@@ -35,6 +39,12 @@ class PromptGuidedVisualContext(nn.Module):
         if keys.shape[-1] != self.embed_dim or keys.shape[1] < 1:
             raise ValueError("Projected token dimensions are invalid.")
         query = self.query_projection(self.shared_prompt).squeeze(0)
+        # Inputs are unit-length ViT features. The usual 1/sqrt(D) on their
+        # raw projections can make the softmax nearly uniform. Scale cosine
+        # logits by sqrt(D) so random unit-vector logits have O(1) variance.
+        # Projected keys are normalized once, including in the increment cache.
+        if self.cosine_attention:
+            query = F.normalize(query.float(), dim=0) * self.embed_dim
         logits = torch.einsum("d,bnd->bn", query.float(), keys.float())
         logits = logits / (math.sqrt(self.embed_dim) * self.temperature)
         if weights is not None:

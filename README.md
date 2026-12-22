@@ -1,6 +1,6 @@
 # Continual VSMR-Prompt for FSCIL
 
-This branch uses **Continual VSMR-Prompt / BCMPC V1.1** as its only supported experiment
+This branch uses **Continual VSMR-Prompt / BCMPC V1.2** as its only supported experiment
 entry point. The default and only backbone is a frozen **ImageNet-21K
 pretrained ViT-B/16** (224 input resolution, 768-dimensional features).
 
@@ -20,9 +20,10 @@ initialization option, or runtime backbone switch. The class-memory size M defau
 `--continual_num_tokens`. The same M is used in all training stages.
 
 Persistent class memory stores aggregate class-level tokens, not historical
-individual image features. The full protocol and implementation contract are
-described in [README_CONTINUAL_VSMR_V2.md](README_CONTINUAL_VSMR_V2.md).
-Optional BCMPC calibration is documented in
+individual image features. See [V1.2 mechanisms and validation](docs/PROMPT_V1_2.md)
+for the current attention, fusion, calibration and incremental objectives.
+Earlier architecture and protocol notes are in [README_CONTINUAL_VSMR_V2.md](README_CONTINUAL_VSMR_V2.md).
+The earlier BCMPC specification is in
 [docs/BCMPC_VSMR.md](docs/BCMPC_VSMR.md).
 
 ## Run
@@ -30,14 +31,14 @@ Optional BCMPC calibration is documented in
 Set `FSCIL_DATA_ROOT` and, if needed, `FSCIL_INDEX_LIST_ROOT`, then run:
 
 ```bash
-python -m py_compile train.py models/base/continual_vsmr.py models/base/continual_vsmr_calibration.py models/base/continual_vsmr_calibration_training.py models/base/continual_vsmr_metrics.py models/base/continual_vsmr_model.py models/base/continual_vsmr_trainer.py models/base/vsmr_modules.py
+python -m py_compile train.py models/base/continual_vsmr_adaptation.py models/base/continual_vsmr.py models/base/continual_vsmr_calibration.py models/base/continual_vsmr_calibration_training.py models/base/continual_vsmr_metrics.py models/base/continual_vsmr_model.py models/base/continual_vsmr_trainer.py models/base/vsmr_modules.py
 python -m unittest discover -s tests -p 'test_continual_vsmr*.py' -v
 python train.py -dataset cub200 --continual_calibration -out Prompt_CUB_M2
 python train.py -dataset cifar100 --continual_calibration -out Prompt_CIFAR_M2
 python train.py -dataset mini_imagenet --continual_calibration -out Prompt_Mini_M2
 ```
 
-The entry point exposes only parameters used by Continual VSMR-Prompt V1.1,
+The entry point exposes only parameters used by Continual VSMR-Prompt V1.2,
 the optional BCMPC stage, the FSCIL dataset protocol, and runtime control.
 
 For the thesis candidate, explicitly enable `--continual_calibration`. The
@@ -51,8 +52,7 @@ with `epsilon=1e-5` remain unchanged. The baseline remains opt-in-free (no
 calibration flag); `python run_script/vsmr_cub200.py` launches that matched
 CUB-200 baseline. M=2 retains the multi-centre setting; it is not claimed to
 maximize accuracy. The sweep scripts are no longer part of this branch's working tree. For reproducibility, see the [archived sweep revision](https://github.com/ShellyLLL/Prompt-FSCIL/tree/35b391c1ffa9195c212d60abce10d9474522446a/run_script).
-See [V1.1 release and validation notes](docs/PROMPT_V1_1.md) for the three
-dataset commands, performance changes, and checkpoint compatibility.
+The [V1.1 release notes](docs/PROMPT_V1_1.md) describe the previous revision.
 
 ## Formal ablation experiments (feature/prompt-test)
 

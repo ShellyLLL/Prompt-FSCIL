@@ -1,9 +1,9 @@
 # Formal Prompt-FSCIL ablations (feature/prompt-test)
 
-This branch adds experimental score and Prompt-update controls without changing
-the Full Model's backbone, trainable mapping, multi-centre memory, loss weights,
-calibration algorithm or default optimization settings. The existing CLI remains
-compatible: calibration is explicitly enabled for Full Model.
+All six variants use the [V1.2 mechanisms](PROMPT_V1_2.md) wherever the
+corresponding component is enabled. Each run starts from S0. Keep earlier
+results in a separate directory. The launcher explicitly enables calibration
+for Full Model.
 
 | Variant | Global | Context | BCMPC | Incremental Prompt update | Historical penalties |
 |---|---|---|---|---|---|
@@ -32,13 +32,13 @@ still trains with classification.
 git checkout feature/prompt-test
 git pull --ff-only origin feature/prompt-test
 python run_script/prompt_ablation.py --dry-run
-python -u run_script/prompt_ablation.py --out checkpoint/prompt_ablation/formal_seed1
+python -u run_script/prompt_ablation.py --out checkpoint/prompt_ablation/v12_seed1
 ```
 
 The output directory must be new. For a background run:
 
 ```bash
-nohup python -u run_script/prompt_ablation.py --out checkpoint/prompt_ablation/formal_seed1 > ablation_formal_seed1.log 2>&1 &
+nohup python -u run_script/prompt_ablation.py --out checkpoint/prompt_ablation/v12_seed1 > ablation_v12_seed1.log 2>&1 &
 ```
 
 Run a single dataset or a subset of variants if needed (use a new output
@@ -84,6 +84,10 @@ Output layout (default: `checkpoint/prompt_ablation/<timestamp>_seed1/`):
 - `ablation_results.csv` / `ablation_results.json`: consolidated results,
   updated as dataset workers finish. Failed runs have explicit error/status,
   no invented metrics; process exits nonzero if any run fails.
+- `full_vs_ablation.csv` at the root and under each dataset includes every
+  completed same-seed pair. AA, final accuracy and HM use Full minus control.
+  PD reduction uses control minus Full. All differences are in percentage
+  points. Positive values favor Full. Ties and regressions are retained.
 - `<dataset>/ablation_results.csv`: incremental per-dataset results.
 - `<dataset>/gpu_preflight.log`: GPU availability.
 - `<dataset>/<variant>/command.json`, `console.log`, `result.json`.

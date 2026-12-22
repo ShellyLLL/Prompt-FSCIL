@@ -1,5 +1,6 @@
 """Orchestration checks that run without CUDA, torch or real dataset images."""
 import contextlib
+import csv
 import io
 import json
 from pathlib import Path
@@ -61,6 +62,18 @@ class TestAblationRunner(unittest.TestCase):
                 for key in ("--continual_history_position_weight", "--continual_history_relation_weight"):
                     self.assertEqual(float(cmd[cmd.index(key) + 1]), 0.1 if history else 0.0)
 
+    def test_signed_differences_include_regressions_and_skip_failed_pairs(self):
+        full = dict(dataset="cub200", seed=1, variant="full", status="complete",
+                    ACC_percent=82, final_acc_percent=79, HM_percent=83, PD_percentage_points=8)
+        control = dict(full, variant="wo_global", ACC_percent=83, PD_percentage_points=10)
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "diff.csv"
+            ab.write_gains(path, [full, control, dict(control, seed=2), dict(control, status="failed")])
+            with path.open() as f:
+                diff, = csv.DictReader(f)
+            self.assertEqual(float(diff["AA_gain_pp"]), -1)
+            self.assertEqual(float(diff["PD_reduction_pp"]), 2)
+
     def test_metrics(self):
         result = ab.calculate_metrics([90, 80, 60])
         self.assertAlmostEqual(result["ACC_percent"], 230 / 3)
@@ -90,6 +103,7 @@ class TestAblationRunner(unittest.TestCase):
                 self.assertEqual(ab.main(["--epochs-base", "2", "--epochs-new", "1", "--out", str(out)]), 0)
             rows = json.loads((out / "ablation_results.json").read_text())
             self.assertEqual(len(rows), 18)
+            self.assertEqual(len((out / "full_vs_ablation.csv").read_text().splitlines()), 16)
             self.assertTrue(all(r["status"] == "complete" for r in rows))
             for dataset in ab.DATASETS:
                 self.assertEqual(sum(r["dataset"] == dataset for r in rows), 6)

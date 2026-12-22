@@ -10,7 +10,7 @@ import torch
 import torch.nn.functional as F
 
 from models.base.continual_vsmr import ClassPrototypeMemory
-from models.base.continual_vsmr_calibration import ChannelWisePrototypeCalibrator
+from models.base.continual_vsmr_calibration import ChannelWisePrototypeCalibrator, support_channel_variance
 from models.base.continual_vsmr_calibration_training import (
     CalibrationConfig, fit_prototype_calibrator, sample_calibration_episode,
     split_calibration_classes,
@@ -102,7 +102,7 @@ class TestCalibrationEpisodes(unittest.TestCase):
     def test_eb_prior_target_is_within_scale_bounds(self):
         calibrator = ChannelWisePrototypeCalibrator(8, log_scale_limit=0.2)
         calibrator.set_base_statistics(torch.zeros(8), torch.full((8,), 1e-4))
-        self.assertAlmostEqual(float(calibrator.prior_loss()), 0.2 ** 2, places=6)
+        self.assertAlmostEqual(float(calibrator.prior_loss().detach()), 0.2 ** 2, places=6)
         calibrator.prior_loss().backward()
         self.assertTrue(torch.isfinite(calibrator.raw_log_scale.grad).all())
 
@@ -125,8 +125,12 @@ class TestCalibrationFit(unittest.TestCase):
             self.assertTrue(torch.equal(random_state, torch.random.get_rng_state()))
             trainer.model.assert_incremental_parameter_contract()
             self.assertTrue(all(not p.requires_grad for p in calibrator.parameters()))
-            self.assertLessEqual(metadata["selected_validation"]["context_query_ce"],
-                                 metadata["identity_validation"]["context_query_ce"])
+            self.assertEqual(metadata["selection_metric"], "fused_query_ce")
+            self.assertLessEqual(metadata["selected_validation"]["fused_query_ce"],
+                                 metadata["identity_validation"]["fused_query_ce"])
+            for metric in ("fused_accuracy", "new_fused_accuracy"):
+                self.assertGreaterEqual(metadata["selected_validation"][metric] + 1e-7,
+                                        metadata["identity_validation"][metric])
             self.assertFalse(set(metadata["train_classes"]) & set(metadata["validation_classes"]))
             for key in ("cls", "patches", "labels", "support", "reference", "query"):
                 self.assertNotIn(key, metadata)
@@ -198,7 +202,8 @@ class TestBCMPCTrainerIntegration(unittest.TestCase):
             raw = trainer._class_tokens(support.cache["patches"], support.cache["labels"], [4])
             raw_tokens, weights, _ = raw.tensors("cpu")
             expected = ClassPrototypeMemory(16)
-            expected.add_class(4, trainer.calibrator(raw_tokens)[0], weights[0])
+            variance = support_channel_variance(support.cache["patches"], [torch.arange(2)])
+            expected.add_class(4, trainer.calibrator(raw_tokens, variance)[0], weights[0])
             with patch.object(trainer.calibrator, "forward", wraps=trainer.calibrator.forward) as call:
                 trainer._incremental_session(support, 1)
                 self.assertEqual(call.call_count, 1)
@@ -210,6 +215,8 @@ class TestBCMPCTrainerIntegration(unittest.TestCase):
             self.assertEqual([row["phase"] for row in diagnostics],
                              ["before_prompt_update", "after_prompt_update"])
             self.assertTrue(all(row["data"] == "current_support_only" for row in diagnostics))
+            self.assertTrue(all(row["new_context_shift_l2"] > 0 for row in diagnostics))
+            self.assertTrue(all("calibrated_fused_ce" in row for row in diagnostics))
             for key in base_birth:
                 self.assertTrue(torch.equal(base_birth[key], trainer.birth_prototypes[key]))
             checkpoint_path = os.path.join(directory, "continual_vsmr_S1.pth")

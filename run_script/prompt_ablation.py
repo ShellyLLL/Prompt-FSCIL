@@ -229,6 +229,25 @@ def summarize(args, dataset, variant, dest):
                 **{f"S{i}_percent": value for i, value in enumerate(curve)})
 
 
+def write_gains(path, rows):
+    """Report signed paired differences. Never select or change a run using test scores."""
+    full = {(r["dataset"], r["seed"]): r for r in rows
+            if r["variant"] == "full" and r["status"] == "complete"}
+    tmp = path.with_suffix(".csv.tmp")
+    with tmp.open("w", encoding="utf-8", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow(["dataset", "seed", "control", "AA_gain_pp", "final_acc_gain_pp",
+                         "HM_gain_pp", "PD_reduction_pp"])
+        for row in rows:
+            ref = full.get((row["dataset"], row["seed"]))
+            if ref is None or row["status"] != "complete" or row["variant"] == "full":
+                continue
+            gains = [ref[k] - row[k] for k in ("ACC_percent", "final_acc_percent", "HM_percent")]
+            writer.writerow([row["dataset"], row["seed"], row["variant"], *gains,
+                             row["PD_percentage_points"] - ref["PD_percentage_points"]])
+    tmp.replace(path)
+
+
 def run_dataset(args, dataset):
     gpu = DATASETS[dataset][0]
     ds_dir = args.out / dataset
@@ -272,6 +291,7 @@ def run_dataset(args, dataset):
         rows.append(row)
         save_json(dest / "result.json", row)
         write_rows(ds_dir / "ablation_results.csv", rows)
+        write_gains(ds_dir / "full_vs_ablation.csv", rows)
     return rows
 
 
@@ -298,6 +318,7 @@ def main(argv=None):
             results[dataset] = future.result()
             rows = [row for d in datasets for row in results.get(d, [])]
             write_rows(args.out / "ablation_results.csv", rows)
+            write_gains(args.out / "full_vs_ablation.csv", rows)
             save_json(args.out / "ablation_results.json", rows)
     rows = [row for d in datasets for row in results[d]]
     print(f"Completed {sum(r['status'] == 'complete' for r in rows)}/{len(rows)} runs. "

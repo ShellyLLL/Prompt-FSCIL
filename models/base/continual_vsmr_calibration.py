@@ -128,12 +128,17 @@ def empirical_bayes_channel_prior(
     return result
 
 
+def support_channel_variance(patches, groups):
+    """One observation per Support image. Never include Reference/Query images."""
+    return torch.stack([patches[idx].float().mean(1).var(0, unbiased=False) for idx in groups])
+
+
 class ChannelWisePrototypeCalibrator(nn.Module):
     """Shared channel-wise affine calibration for class-level visual tokens.
 
-    The same positive, bounded scale and bias are applied to every token of
-    every novel class. Token order is irrelevant; class-specific parameters
-    and sample-level replay are not introduced.
+    Support uncertainty modulates the shared affine residual per class and
+    channel. All centres of a class use the same gate. No learned class-specific
+    parameters or historical image features are needed.
     """
 
     def __init__(self, embed_dim=768, log_scale_limit=1.5, eps=1e-6):
@@ -149,6 +154,8 @@ class ChannelWisePrototypeCalibrator(nn.Module):
         self.register_buffer("base_mean", torch.zeros(self.embed_dim))
         self.register_buffer("eb_prior", torch.ones(self.embed_dim))
         self.register_buffer("_statistics_ready", torch.tensor(False))
+        # Reconstructed from existing aggregated channel statistics on restore.
+        self.register_buffer("base_within", None, persistent=False)
 
     @property
     def scale(self):
@@ -180,18 +187,39 @@ class ChannelWisePrototypeCalibrator(nn.Module):
         self.eb_prior.copy_(eb_prior)
         self._statistics_ready.fill_(True)
 
-    def forward(self, tokens):
+    def set_base_within(self, variance):
+        variance = torch.as_tensor(variance, device=self.base_mean.device, dtype=torch.float32)
+        if (variance.shape != self.base_mean.shape or not torch.isfinite(variance).all()
+                or (variance < 0).any()):
+            raise ValueError("Invalid Base channel variance.")
+        self.base_within = variance.detach().clone()
+
+    def support_gate(self, variance):
+        if self.base_within is None:
+            raise RuntimeError("Missing Base channel variance.")
+        variance = variance.to(self.base_within)
+        if (variance.ndim != 2 or variance.shape[-1] != self.embed_dim
+                or not torch.isfinite(variance).all() or (variance < 0).any()):
+            raise ValueError("Invalid Support channel variance.")
+        # A noisy channel relative to Base permits a larger correction.
+        return variance / (variance + self.base_within + 1e-8)
+
+    def forward(self, tokens, support_variance=None):
         if not bool(self._statistics_ready.item()):
             raise RuntimeError("Call set_base_statistics before calibration.")
         if tokens.ndim < 2 or tokens.shape[-1] != self.embed_dim:
             raise ValueError("Expected token tensor [...,M,D] with configured D.")
         if not torch.isfinite(tokens).all():
             raise ValueError("Prototype tokens contain non-finite values.")
-        transformed = (
-            self.base_mean
-            + self.scale * (tokens - self.base_mean)
-            + self.bias
-        )
+        if support_variance is None:
+            # Legacy shared-affine checkpoints and standalone primitive.
+            transformed = self.base_mean + self.scale * (tokens - self.base_mean) + self.bias
+        else:
+            if tokens.ndim != 3 or tokens.shape[0] != len(support_variance):
+                raise ValueError("Expected one Support variance vector per class.")
+            gate = self.support_gate(support_variance)[:, None, :]
+            residual = (self.scale - 1) * (tokens - self.base_mean) + self.bias
+            transformed = tokens + gate * residual
         return F.normalize(transformed, p=2, dim=-1, eps=self.eps)
 
     def target_log_scale(self):
