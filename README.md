@@ -67,3 +67,44 @@ sessions, and only Full Model writes checkpoints. ACC (AA), HM, PD and final
 accuracy are written to individual reports and the merged CSV/JSON. See
 [ablation instructions](docs/PROMPT_ABLATION.md) for the variant definitions,
 log locations, strict validation and single-dataset commands.
+
+## V1.2 knowledge-guided mapping ablation
+
+Use the separate [mapping ablation runner](run_script/prompt_knowledge_ablation.py)
+to train three loss variants on each dataset and reuse the earlier Full results.
+Run from the repository root. Replace the example path with the directory
+containing the three dataset folders from the module ablation.
+
+```bash
+python run_script/prompt_knowledge_ablation.py --dry-run --full-root checkpoint/prompt_ablation/v12_seed1
+python -u run_script/prompt_knowledge_ablation.py --full-root checkpoint/prompt_ablation/v12_seed1
+```
+
+Each worker runs the following controls sequentially. The three workers run
+concurrently on GPUs 2 (miniImageNet), 4 (CIFAR-100) and 0 (CUB-200).
+All nine runs start from S0 and skip checkpoints. The shared calibrator,
+support gate, fused scoring, Prompt updates and history penalties remain enabled.
+
+| Variant | Mean direction | Log variance | Query CE | Prior | Prior weight |
+|---|---:|---:|---:|---|---:|
+| classification_only | 0 | 0 | 1 | none | 0 |
+| wo_prototype_statistics | 0 | 0 | 1 | eb | 0.001 |
+| wo_eb_prior | 1 | 0.1 | 1 | none | 0 |
+| full (read only) | 1 | 0.1 | 1 | eb | 0.001 |
+
+The `none` setting removes both scale and bias regularization. The runner
+never schedules Full. It reads the original `<dataset>/full/` reports, checks
+the V1.2 settings, sessions, metrics and training logs, and needs no archived
+weights. Match the original seed, epochs, batch size, query shots and data splits.
+For example, pass `--query-shots 5` if the original run used 5. An incompatible
+explicit reference fails before any GPU work. Without `--full-root`, a unique
+prior run under `checkpoint/prompt_ablation/` is detected automatically. Multiple
+candidates require an explicit path. With no candidate only controls run.
+
+Results go to a new `checkpoint/prompt_knowledge_ablation/<timestamp>_seed<seed>/`
+directory or a new `--out` path. In addition to the usual per-session reports
+and `full_vs_ablation.csv`, `knowledge_results.csv` labels reused rows and gives
+ACC (AA), HM, PD, first and last accuracy, selected calibration step and
+`mean_current_new_percent`. This last metric averages the macro accuracy of
+each session's newly introduced classes over S1 through ST, with predictions
+made over all classes seen in that session.

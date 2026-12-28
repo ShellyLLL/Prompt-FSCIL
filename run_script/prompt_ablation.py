@@ -34,10 +34,10 @@ FIELDS = ["dataset", "variant", "gpu", "seed", "status", "completed_sessions",
           "calibrator_selected_step", "run_dir", "console_log", "error"]
 
 
-def arguments(argv=None):
-    p = argparse.ArgumentParser(description=__doc__)
+def parser_for(variants, description):
+    p = argparse.ArgumentParser(description=description)
     p.add_argument("--dataset", choices=("all", *DATASETS), default="all")
-    p.add_argument("--variants", nargs="+", choices=tuple(VARIANTS), default=list(VARIANTS))
+    p.add_argument("--variants", nargs="+", choices=tuple(variants), default=list(variants))
     p.add_argument("--dataroot", type=Path, default=Path(os.environ.get("FSCIL_DATA_ROOT", "/data/lx/fscil/data")))
     p.add_argument("--index-list-root", type=Path, default=os.environ.get("FSCIL_INDEX_LIST_ROOT"))
     p.add_argument("--out", type=Path, help="New result directory; must not already exist.")
@@ -49,6 +49,11 @@ def arguments(argv=None):
                    help="Calibrator Query images/class; override explicitly if the dataset lacks disjoint images.")
     p.add_argument("--workers", type=int, default=4)
     p.add_argument("--dry-run", action="store_true", help="Print resolved commands without using GPUs or creating files.")
+    return p
+
+
+def arguments(argv=None, *, parser=None, experiment="prompt_ablation"):
+    p = parser or parser_for(VARIANTS, __doc__)
     args = p.parse_args(argv)
     if min(args.epochs_base, args.epochs_new, args.batch_size, args.query_shots) < 1 or min(args.seed, args.workers) < 0:
         p.error("Epochs, batch size and Query shots must be positive; seed/workers nonnegative.")
@@ -57,7 +62,7 @@ def arguments(argv=None):
     args.dataroot = args.dataroot.expanduser().resolve()
     args.index_list_root = (args.index_list_root or (args.dataroot / "index_list")).expanduser().resolve()
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
-    args.out = (args.out or (ROOT / "checkpoint" / "prompt_ablation" / f"{stamp}_seed{args.seed}")).expanduser().resolve()
+    args.out = (args.out or (ROOT / "checkpoint" / experiment / f"{stamp}_seed{args.seed}")).expanduser().resolve()
     return args
 
 
@@ -84,8 +89,8 @@ def expected_config(args, dataset, variant):
     }
 
 
-def command(args, dataset, variant, dest):
-    c = expected_config(args, dataset, variant)
+def command(args, dataset, variant, dest, *, config=None):
+    c = config if config is not None else expected_config(args, dataset, variant)
     cmd = [sys.executable, "-u", str(ROOT / "train.py"), "--method", "continual_vsmr",
            "-dataset", dataset, "-dataroot", str(args.dataroot),
            "--index_list_root", str(args.index_list_root), "-out", str(dest),
@@ -185,7 +190,7 @@ def verify_training_log(run_dir, cfg):
     return None
 
 
-def summarize(args, dataset, variant, dest):
+def summarize(args, dataset, variant, dest, *, config=None, check_weights=True):
     paths = list(dest.rglob("summary.json"))
     if len(paths) != 1:
         raise ValueError(f"Expected one completed trainer summary; got {len(paths)}.")
@@ -193,7 +198,7 @@ def summarize(args, dataset, variant, dest):
     run_dir = path.parent
     summary = json.loads(path.read_text(encoding="utf-8"))
     cfg = json.loads((run_dir / "config.json").read_text(encoding="utf-8"))
-    expected = expected_config(args, dataset, variant)
+    expected = config if config is not None else expected_config(args, dataset, variant)
     for key, value in expected.items():
         if cfg.get(key) != value:
             raise ValueError(f"Effective config mismatch: {key}={cfg.get(key)!r}; expected {value!r}.")
@@ -216,8 +221,8 @@ def summarize(args, dataset, variant, dest):
     if not all((run_dir / f).is_file() for f in ("session_metrics.csv", "session_metrics.json", "summary.txt")):
         raise ValueError("Missing session reports.")
     selected_step = verify_training_log(run_dir, cfg)
-    weights = list(dest.rglob("*.pth"))
-    if variant == "full":
+    weights = list(dest.rglob("*.pth")) if check_weights else []
+    if check_weights and variant == "full":
         expected_weights = {"continual_vsmr_base.pth", "continual_vsmr_final.pth",
                             *(f"continual_vsmr_S{s}.pth" for s in range(1, expected["sessions"]))}
         if {p.name for p in weights} != expected_weights or any(p.stat().st_size == 0 for p in weights):
@@ -248,12 +253,12 @@ def write_gains(path, rows):
     tmp.replace(path)
 
 
-def run_dataset(args, dataset):
+def run_dataset(args, dataset, *, configs=None, reference=None):
     gpu = DATASETS[dataset][0]
     ds_dir = args.out / dataset
     ds_dir.mkdir()
     env = gpu_env(dataset)
-    rows = []
+    rows = [reference] if reference is not None else []
     preflight = ds_dir / "gpu_preflight.log"
     with preflight.open("w", encoding="utf-8") as f:
         check = subprocess.run([sys.executable, "-c",
@@ -264,9 +269,10 @@ def run_dataset(args, dataset):
         dest = ds_dir / variant
         dest.mkdir()
         console = dest / "console.log"
-        cmd = command(args, dataset, variant, dest)
+        cfg = configs[variant] if configs is not None else expected_config(args, dataset, variant)
+        cmd = command(args, dataset, variant, dest, config=cfg)
         save_json(dest / "command.json", {"command": cmd, "physical_gpu": gpu,
-                                         "expected_config": expected_config(args, dataset, variant)})
+                                         "expected_config": cfg})
         row = {"dataset": dataset, "variant": variant, "gpu": gpu, "seed": args.seed,
                "status": "failed", "console_log": str(console)}
         print(f"[GPU{gpu} | {dataset} | {variant}] START", flush=True)
@@ -280,7 +286,7 @@ def run_dataset(args, dataset):
                 result = subprocess.run(cmd, cwd=ROOT, env=env, stdout=f, stderr=subprocess.STDOUT)
             if result.returncode:
                 raise RuntimeError(f"Trainer exited with code {result.returncode}. See {console}.")
-            row.update(summarize(args, dataset, variant, dest))
+            row.update(summarize(args, dataset, variant, dest, config=cfg))
             row["status"] = "complete"
             print(f"[GPU{gpu} | {dataset} | {variant}] Final Acc={row['final_acc_percent']:.4f}% "
                   f"ACC={row['ACC_percent']:.4f}% HM={row['HM_percent']:.4f}% "
@@ -297,22 +303,34 @@ def run_dataset(args, dataset):
 
 def main(argv=None):
     args = arguments(argv)
+    return launch(args, VARIANTS)
+
+
+def launch(args, variants, *, configs=None, references=None):
+    """Schedule only args.variants. Optional previously measured rows are read-only."""
     datasets = list(DATASETS) if args.dataset == "all" else [args.dataset]
+    if configs is None:
+        configs = {d: {v: expected_config(args, d, v) for v in args.variants} for d in datasets}
+    references = references or {}
     if args.dry_run:
         for dataset in datasets:
             for variant in args.variants:
+                cmd = command(args, dataset, variant, args.out / dataset / variant,
+                              config=configs[dataset][variant])
                 print(f"CUDA_VISIBLE_DEVICES={DATASETS[dataset][0]} " +
-                      shlex.join(command(args, dataset, variant, args.out / dataset / variant)))
+                      shlex.join(cmd))
         return 0
     args.out.mkdir(parents=True, exist_ok=False)
     save_json(args.out / "experiment_config.json",
               {"git_commit": git_head(), "datasets": {d: DATASETS[d] for d in datasets},
-               "variants": {v: VARIANTS[v] for v in args.variants},
+               "variants": {v: variants[v] for v in args.variants},
+               "reused_results": {d: r["run_dir"] for d, r in references.items()},
                "arguments": vars(args), "metrics": "all-seen-class macro Top-1 percent; PD in percentage points"})
     print(f"Results: {args.out}", flush=True)
     results = {}
     with ThreadPoolExecutor(max_workers=len(datasets)) as pool:
-        jobs = {pool.submit(run_dataset, args, d): d for d in datasets}
+        jobs = {pool.submit(run_dataset, args, d, configs=configs[d],
+                            reference=references.get(d)): d for d in datasets}
         for future in as_completed(jobs):
             dataset = jobs[future]
             results[dataset] = future.result()
@@ -321,7 +339,9 @@ def main(argv=None):
             write_gains(args.out / "full_vs_ablation.csv", rows)
             save_json(args.out / "ablation_results.json", rows)
     rows = [row for d in datasets for row in results[d]]
-    print(f"Completed {sum(r['status'] == 'complete' for r in rows)}/{len(rows)} runs. "
+    trained = [r for r in rows if r["variant"] in args.variants]
+    print(f"Completed {sum(r['status'] == 'complete' for r in trained)}/{len(trained)} runs. "
+          f"Reused {len(references)} results. "
           f"Results: {args.out / 'ablation_results.csv'}", flush=True)
     return 0 if all(row["status"] == "complete" for row in rows) else 1
 
