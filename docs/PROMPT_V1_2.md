@@ -55,18 +55,16 @@ current support images. These are training diagnostics only.
 
 ## Continual adaptation in prototype space
 
-When K > 1, average the all-seen bank CE and a leave-one-out CE. For each
-support image, use its remaining K-1 same-class images for the positive
-prototype, full support for other new classes, and the existing old bank.
-This temporary bank of normalized image means does not replace class memory.
-For K=1, use only bank CE.
+Classify the current support images against the persistent prototype bank of
+all seen classes. Use its cross-entropy as the classification loss for any K.
+The training objective adds the weighted position and relation penalties.
 
 Measure position drift from immutable introduction prototypes by normalized
 vector distances. Measure relation drift from the previous session by changes
 in pairwise cosines over distinct old-class pairs. Both penalties use
 `sqrt(mean(drift^2) + 1e-8) - 1e-4` to preserve small changes and a stable
 gradient at zero. Only the shared Prompt is trainable in incremental sessions.
-Inspect `bank_ce`, `support_loo_ce`, `prompt_delta_norm`, `prompt_grad_norm`,
+Inspect `bank_ce`, `prompt_delta_norm`, `prompt_grad_norm`,
 `weighted_position`, `weighted_relation` and `memory_update.old_context_shift_l2`.
 
 ## Reproduction and interpretation
@@ -74,7 +72,8 @@ Inspect `bank_ce`, `support_loo_ce`, `prompt_delta_norm`, `prompt_grad_norm`,
 - New checkpoints record attention mode and aggregate statistics. Older
   checkpoints without these flags retain dot-product attention and the legacy
   affine calibrator at inference. Match the training arguments for continuation.
-  Start at S0 for V1.2 results because incremental objectives have changed.
+  The current objective is recorded as `all_seen_ce_with_rms_history`.
+  For paired ablations, use Full results trained with the same objective.
 - See `fusion_fit` for alpha before/after refitting. The final `summary.json`
   includes alpha and the selected calibration step.
 - Use `full_vs_ablation.csv` for signed effects. Compare Full with

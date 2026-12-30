@@ -17,6 +17,7 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
+INCREMENTAL_OBJECTIVE = "all_seen_ce_with_rms_history"
 # dataset: (physical GPU, number of official sessions, incremental way)
 DATASETS = {"mini_imagenet": (2, 9, 5), "cifar100": (4, 9, 5), "cub200": (0, 11, 10)}
 # name: (score mode, calibration, Prompt update, two historical penalties)
@@ -72,6 +73,7 @@ def expected_config(args, dataset, variant):
     history_weight = 0.1 if history else 0.0
     return {
         "dataset": dataset, "gpu": str(gpu), "seed": args.seed, "sessions": sessions,
+        "incremental_objective": INCREMENTAL_OBJECTIVE,
         "way": way, "shot": 5, "epochs_base": args.epochs_base, "epochs_new": args.epochs_new,
         "continual_num_tokens": 2, "prototype_tokens_per_class": 2,
         "continual_feature_batch_size": args.batch_size, "continual_eval_batch_size": args.batch_size,

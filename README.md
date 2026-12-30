@@ -76,8 +76,8 @@ Run from the repository root. Replace the example path with the directory
 containing the three dataset folders from the module ablation.
 
 ```bash
-python run_script/prompt_knowledge_ablation.py --dry-run --full-root checkpoint/prompt_ablation/v12_seed1
-python -u run_script/prompt_knowledge_ablation.py --full-root checkpoint/prompt_ablation/v12_seed1
+python run_script/prompt_knowledge_ablation.py --dry-run --full-root checkpoint/prompt_ablation/v12_no_loo_seed1
+python -u run_script/prompt_knowledge_ablation.py --full-root checkpoint/prompt_ablation/v12_no_loo_seed1
 ```
 
 Each worker runs the following controls sequentially. The three workers run
@@ -95,7 +95,8 @@ support gate, fused scoring, Prompt updates and history penalties remain enabled
 The `none` setting removes both scale and bias regularization. The runner
 never schedules Full. It reads the original `<dataset>/full/` reports, checks
 the V1.2 settings, sessions, metrics and training logs, and needs no archived
-weights. Match the original seed, epochs, batch size, query shots and data splits.
+weights. Paired comparisons require Full results trained without LOO. Match
+the original seed, epochs, batch size, query shots and data splits.
 For example, pass `--query-shots 5` if the original run used 5. An incompatible
 explicit reference fails before any GPU work. Without `--full-root`, a unique
 prior run under `checkpoint/prompt_ablation/` is detected automatically. Multiple

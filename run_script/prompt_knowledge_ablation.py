@@ -36,7 +36,16 @@ def control_config(args, dataset, variant):
 def find_full_root(datasets):
     """Do not pick a run based on accuracy or directory order."""
     folder = runner.ROOT / "checkpoint" / "prompt_ablation"
-    roots = [p for p in folder.glob("*") if all((p / d / "full").is_dir() for d in datasets)]
+
+    def uses_current_objective(dest):
+        configs = list(dest.rglob("config.json"))
+        if len(configs) != 1:
+            return False
+        cfg = json.loads(configs[0].read_text(encoding="utf-8"))
+        return cfg.get("incremental_objective") == runner.INCREMENTAL_OBJECTIVE
+
+    roots = [p for p in folder.glob("*")
+             if all(uses_current_objective(p / d / "full") for d in datasets)]
     if len(roots) > 1:
         raise ValueError("Multiple prior experiments found. Select one with --full-root.")
     return roots[0] if roots else None
@@ -89,8 +98,8 @@ def write_table(out):
 def main(argv=None):
     parser = runner.parser_for(VARIANTS, __doc__)
     parser.add_argument("--full-root", type=Path,
-                        help="Prior prompt_ablation result root containing <dataset>/full/. "
-                             "By default look for a unique run under checkpoint/prompt_ablation/.")
+                        help="Prior result root containing <dataset>/full/ trained without LOO. "
+                             "By default look for a unique matching run under checkpoint/prompt_ablation/.")
     args = runner.arguments(argv, parser=parser, experiment="prompt_knowledge_ablation")
     datasets = list(runner.DATASETS) if args.dataset == "all" else [args.dataset]
     configs = {d: {v: control_config(args, d, v) for v in args.variants} for d in datasets}
@@ -103,8 +112,8 @@ def main(argv=None):
             for row in references.values():
                 mean_new_accuracy(row)  # Check the archived reports before starting any GPU job.
         else:
-            print("No prior Full results found. Running controls only; use --full-root "
-                  "to include paired comparisons. Full will never be trained.", file=sys.stderr)
+            print("No matching Full results trained without LOO. Running controls only. "
+                  "Use --full-root to provide a matching reference.", file=sys.stderr)
     except (ValueError, OSError, KeyError) as exc:
         parser.error(str(exc))
     status = runner.launch(args, VARIANTS, configs=configs, references=references)

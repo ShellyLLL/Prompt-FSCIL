@@ -1,4 +1,4 @@
-"""Base-only fusion fit and support-only incremental objectives for Prompt V1.2."""
+"""Base-only fusion fit and incremental prototype drift penalties for Prompt V1.2."""
 import torch
 import torch.nn.functional as F
 
@@ -57,22 +57,6 @@ def fit_fusion_weight(model, cache, classes, build_tokens, shots, seed, device, 
             "query_count": len(y), "alpha_before": float(initial),
             "alpha_after": float(model.fusion.alpha), "accuracy_before": float(stats[0, 0]),
             "accuracy_after": float(stats[best, 0]), "ce_after": float(stats[best, 1])}
-
-
-def support_loo_scores(features, targets, old_count, prototypes, scale):
-    """Use the other K-1 images for each positive. Historical candidates stay fixed.
-
-    Construct the new-class bank from support image representations only.
-    This auxiliary objective never modifies the persistent prototype memory.
-    """
-    count = prototypes.shape[0] - old_count
-    labels = targets - old_count
-    hot = F.one_hot(labels, count).to(features.dtype)
-    sums = hot.t() @ features
-    positives = F.normalize(sums[labels] - features, dim=-1)
-    new_scores = features @ F.normalize(sums, dim=-1).t()
-    new_scores = new_scores.scatter(1, labels[:, None], (features * positives).sum(1, keepdim=True))
-    return torch.cat([features @ prototypes[:old_count].t(), new_scores], dim=1) * scale
 
 
 def history_penalties(current, birth, relations, reference):

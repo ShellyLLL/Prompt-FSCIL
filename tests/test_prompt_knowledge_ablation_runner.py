@@ -80,14 +80,26 @@ class TestKnowledgeRunner(unittest.TestCase):
             run.assert_not_called()
         self.assertFalse(self.out.exists())
 
+    def test_full_with_loo_cannot_be_reused(self):
+        cfg = ab.expected_config(self.args, "cub200", "full")
+        cfg.update(implementation_version="1.2",
+                   incremental_objective="all_seen_ce_and_support_loo_with_rms_history")
+        fake_report(self.full / "cub200/full", cfg)
+        self.args.full_root = self.full
+        with self.assertRaisesRegex(ValueError, "incremental_objective"):
+            ka.load_full(self.args, "cub200")
+
     def test_autodiscovery_requires_one_unambiguous_root(self):
         folder = self.root / "checkpoint/prompt_ablation"
         with patch.object(ab, "ROOT", self.root):
             self.assertIsNone(ka.find_full_root(ab.DATASETS))
             for dataset in ab.DATASETS:
-                (folder / "first" / dataset / "full").mkdir(parents=True)
+                cfg = ab.expected_config(self.args, dataset, "full")
+                fake_report(folder / "first" / dataset / "full", cfg)
+                fake_report(folder / "old" / dataset / "full",
+                            dict(cfg, incremental_objective="all_seen_ce_and_support_loo_with_rms_history"))
             self.assertEqual(ka.find_full_root(ab.DATASETS), folder / "first")
-            (folder / "second/cub200/full").mkdir(parents=True)
+            fake_report(folder / "second/cub200/full", ab.expected_config(self.args, "cub200", "full"))
             with self.assertRaisesRegex(ValueError, "Multiple"):
                 ka.find_full_root(["cub200"])
 

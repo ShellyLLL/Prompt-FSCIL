@@ -7,7 +7,7 @@ import torch
 import torch.nn.functional as F
 
 from models.base.continual_vsmr import ClassPrototypeMemory, pairwise_cosine_matrix
-from models.base.continual_vsmr_adaptation import history_penalties, support_loo_scores
+from models.base.continual_vsmr_adaptation import history_penalties
 from models.base.continual_vsmr_calibration import ChannelWisePrototypeCalibrator
 from models.base.continual_vsmr_calibration_training import improves_over_identity
 from models.base.continual_vsmr_model import PromptGuidedVisualContext
@@ -49,16 +49,6 @@ class TestPromptV12(unittest.TestCase):
                                                 base, base))
         self.assertTrue(improves_over_identity(dict(base, fused_query_ce=.4), base, base))
 
-    def test_loo_uses_other_shots_for_positive_and_keeps_old_scores(self):
-        x = torch.eye(4, requires_grad=True)
-        labels = torch.tensor([1, 1, 2, 2])
-        bank = torch.stack([x[0], x[1], x[2]]).detach()
-        scores = support_loo_scores(x, labels, 1, bank, 2.)
-        torch.testing.assert_close(scores[:, 0], 2 * x[:, 0])
-        torch.testing.assert_close(scores.gather(1, labels[:, None]), torch.zeros(4, 1))
-        F.cross_entropy(scores, labels).backward()
-        self.assertTrue(torch.isfinite(x.grad).all())
-
     def test_small_drift_remains_detectable_and_zero_drift_is_stable(self):
         birth = torch.eye(3)
         reference = pairwise_cosine_matrix(birth)
@@ -93,7 +83,12 @@ class TestPromptV12(unittest.TestCase):
             self.assertGreater(logs[-1]["prompt_delta_norm"], 0)
             self.assertGreater(logs[-1]["weighted_position"], 0)
             self.assertGreater(logs[-1]["weighted_relation"], 0)
-            self.assertIsNotNone(logs[-1]["support_loo_ce"])
+            for record in logs:
+                self.assertEqual(record["classification"], record["bank_ce"])
+                self.assertNotIn("support_loo_ce", record)
+                self.assertAlmostEqual(record["loss"], record["bank_ce"] +
+                                       record["weighted_position"] + record["weighted_relation"],
+                                       places=5)
             restored = make_trainer(directory)
             restored.args.epochs_new = trainer.args.epochs_new
             restored.memory = ClassPrototypeMemory(2)

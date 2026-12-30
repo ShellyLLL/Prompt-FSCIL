@@ -24,7 +24,7 @@ from .continual_vsmr_model import ContinualVSMRViT
 from .continual_vsmr_calibration import (
     ChannelWisePrototypeCalibrator, weighted_token_moments, support_channel_variance,
 )
-from .continual_vsmr_adaptation import fit_fusion_weight, history_penalties, support_loo_scores
+from .continual_vsmr_adaptation import fit_fusion_weight, history_penalties
 from .continual_vsmr_calibration_training import (
     CalibrationConfig, fit_prototype_calibrator, split_calibration_classes, validate_patch_capacity,
 )
@@ -32,6 +32,9 @@ from .continual_vsmr_metrics import (
     evaluate_session_predictions, summarize_session_metrics,
     write_session_csv, write_confusion_csv, format_session_table,
 )
+
+
+INCREMENTAL_OBJECTIVE = "all_seen_ce_with_rms_history"
 
 
 class IndexedDataset(Dataset):
@@ -112,7 +115,7 @@ class ContinualVSMRFSCILTrainer:
         config["implementation_version"] = "1.2"
         config["attention_mode"] = "cosine"
         config["fusion_fit"] = "base_disjoint_support_query"
-        config["incremental_objective"] = "all_seen_ce_and_support_loo_with_rms_history"
+        config["incremental_objective"] = INCREMENTAL_OBJECTIVE
         config["seed"] = self.seed
         config["calibration_enabled"] = bool(getattr(self.args, "continual_calibration", False))
         config["calibration_config"] = (asdict(CalibrationConfig.from_args(self.args))
@@ -435,6 +438,7 @@ class ContinualVSMRFSCILTrainer:
                 config[key] = getattr(self.args, key)
         config.update(seed=self.seed, prototype_tokens_per_class=self.num_tokens,
                       kmeans_iterations=self.kmeans_iterations, implementation_version="1.2",
+                      incremental_objective=INCREMENTAL_OBJECTIVE,
                       calibration_enabled=self.calibrator is not None if hasattr(self, "calibrator") else False,
                       calibration_config=getattr(self, "calibration_metadata", {}).get("config"))
         config["continual_num_tokens"] = self.num_tokens
@@ -645,10 +649,6 @@ class ContinualVSMRFSCILTrainer:
                 query_keys, query_values = self.model.context.project_tokens(patches_device)
                 global_features = self.model.context.global_features(cls_device)
                 global_bank = self._global_bank(all_classes)
-                use_loo = int(self.args.shot) > 1
-                if use_loo:
-                    loo_global = support_loo_scores(global_features, targets, len(old_classes),
-                                                    global_bank, self.logit_scale)
                 del tokens, patches_device
             for epoch in range(int(self.args.epochs_new)):
                 self.model.train()
@@ -659,16 +659,10 @@ class ContinualVSMRFSCILTrainer:
                 scores = self._scores(global_features, context_features, all_classes,
                                       context_prototypes, global_bank=global_bank)
                 bank_ce = F.cross_entropy(scores, targets)
-                classification = bank_ce
-                if use_loo:
-                    loo_context = support_loo_scores(context_features, targets, len(old_classes),
-                                                     context_prototypes, self.logit_scale)
-                    loo_ce = F.cross_entropy(self.model.fusion(loo_global, loo_context), targets)
-                    classification = (bank_ce + loo_ce) / 2
                 current_old = context_prototypes[:len(old_classes)]
                 position, relation = history_penalties(current_old, old_birth,
                     pairwise_cosine_matrix(current_old), old_reference_relations)
-                loss = classification + w_pos * position + w_rel * relation
+                loss = bank_ce + w_pos * position + w_rel * relation
                 if not torch.isfinite(loss):
                     raise FloatingPointError("Non-finite Incremental objective.")
                 loss.backward()
@@ -680,14 +674,13 @@ class ContinualVSMRFSCILTrainer:
                 optimizer.step()
                 self._log({
                     "stage": "incremental_train", "session": session, "epoch": epoch + 1,
-                    "loss": float(loss.detach()), "classification": float(classification.detach()),
+                    "loss": float(loss.detach()), "classification": float(bank_ce.detach()),
                     "prototype_position": float(position.detach()),
                     "prototype_relation": float(relation.detach()),
                     "prompt_norm": float(prompt.detach().norm()),
                     "prompt_delta_norm": float((prompt.detach() - prompt_start).norm()),
                     "prompt_grad_norm": float(prompt.grad.norm()),
                     "bank_ce": float(bank_ce.detach()),
-                    "support_loo_ce": float(loo_ce.detach()) if use_loo else None,
                     "weighted_position": float(w_pos * position.detach()),
                     "weighted_relation": float(w_rel * relation.detach()),
                 })
@@ -927,6 +920,7 @@ class ContinualVSMRFSCILTrainer:
         summary = summarize_session_metrics(self.session_records)
         summary.update({
             "stage": "summary", "method": self._method_name(), "implementation_version": "1.2",
+            "incremental_objective": INCREMENTAL_OBJECTIVE,
             "elapsed_minutes": float(elapsed / 60.0),
             "fusion_alpha": float(self.model.fusion.alpha.detach()),
             "calibrator_selected_step": getattr(self, "calibration_metadata", {}).get("selected_step"),
