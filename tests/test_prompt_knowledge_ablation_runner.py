@@ -24,13 +24,16 @@ def fake_report(dest, cfg):
     ab.save_json(run / "config.json", cfg)
     curve = [90.0] + [70.0] * (len(sessions) - 1)
     ab.save_json(run / "summary.json", dict(ab.calculate_metrics(curve), session_ids=list(sessions),
+                 incremental_objective=cfg["incremental_objective"],
                  session_class_average_accuracy_percent=curve, final_session_accuracy_percent=70.0))
     ab.save_json(run / "session_metrics.json", [
         dict(session=i, current_new_class_average_accuracy=i / 100 if i else None) for i in sessions])
     for name in ("session_metrics.csv", "summary.txt"):
         (run / name).touch()
     events = [{"stage": "base_train", "epoch": 1}, {"stage": "calibration_selected", "selected_step": 0}]
-    events.extend(dict(stage="incremental_train", session=s, epoch=1) for s in sessions[1:])
+    events.extend(dict(stage="incremental_train", session=s, epoch=1, bank_ce=1.0,
+                       classification=1.0, loss=1.0, weighted_position=0.0, weighted_relation=0.0)
+                  for s in sessions[1:])
     (run / "metrics.jsonl").write_text("".join(json.dumps(e) + "\n" for e in events), encoding="utf-8")
 
 
@@ -137,6 +140,7 @@ class TestKnowledgeRunner(unittest.TestCase):
             rows = list(csv.DictReader(handle))
         self.assertEqual(len(rows), 12)
         self.assertEqual(sum(r["source"] == "reused" for r in rows), 3)
+        self.assertEqual({r["incremental_objective"] for r in rows}, {ab.INCREMENTAL_OBJECTIVE})
         for r in rows:
             self.assertAlmostEqual(float(r["mean_current_new_percent"]),
                                    5.5 if r["dataset"] == "cub200" else 4.5)

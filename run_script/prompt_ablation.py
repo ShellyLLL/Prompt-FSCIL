@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the six fixed Prompt-FSCIL ablations on three dedicated physical GPUs.
+"""Run six Prompt-FSCIL module ablations with prototype-bank CE on three GPUs.
 
 No ML imports in this orchestrator. Each training process receives its GPU
 visibility BEFORE importing torch. Every variant starts from Base (no resume).
@@ -29,7 +29,7 @@ VARIANTS = {
     "global_only": ("global", False, False, False),
     "wo_history": ("fused", True, True, False),
 }
-FIELDS = ["dataset", "variant", "gpu", "seed", "status", "completed_sessions",
+FIELDS = ["dataset", "variant", "gpu", "seed", "status", "incremental_objective", "completed_sessions",
           "S0_acc_percent", "final_acc_percent", "ACC_percent", "HM_percent",
           "PD_percentage_points", *(f"S{i}_percent" for i in range(11)),
           "calibrator_selected_step", "run_dir", "console_log", "error"]
@@ -167,6 +167,15 @@ def verify_training_log(run_dir, cfg):
             if stage == "base_train":
                 base.append(item["epoch"])
             elif stage == "incremental_train":
+                if "support_loo_ce" in item:
+                    raise ValueError("Incremental training log contains leave-one-out supervision.")
+                bank_ce = item["bank_ce"]
+                if not math.isfinite(bank_ce) or item["classification"] != bank_ce:
+                    raise ValueError("Incremental classification must equal prototype-bank CE.")
+                expected_loss = bank_ce + item["weighted_position"] + item["weighted_relation"]
+                if not math.isfinite(expected_loss) or not math.isclose(
+                        item["loss"], expected_loss, rel_tol=1e-6, abs_tol=1e-7):
+                    raise ValueError("Incremental loss must equal prototype-bank CE plus weighted history penalties.")
                 incremental.append((item["session"], item["epoch"]))
             elif stage == "incremental_skipped":
                 if item.get("prompt_updates") != 0:
@@ -204,6 +213,8 @@ def summarize(args, dataset, variant, dest, *, config=None, check_weights=True):
     for key, value in expected.items():
         if cfg.get(key) != value:
             raise ValueError(f"Effective config mismatch: {key}={cfg.get(key)!r}; expected {value!r}.")
+    if summary.get("incremental_objective") != cfg["incremental_objective"]:
+        raise ValueError("Summary and trainer config disagree on the incremental objective.")
     if cfg["calibration_enabled"]:
         episode = cfg["calibration_config"]
         if (episode["shots"], episode["reference_shots"], episode["query_shots"], episode["way"]) != (
@@ -232,26 +243,29 @@ def summarize(args, dataset, variant, dest, *, config=None, check_weights=True):
     elif weights:
         raise ValueError("Unexpected checkpoint in non-Full variant.")
     return dict(metrics, completed_sessions=len(curve), run_dir=str(run_dir),
+                incremental_objective=cfg["incremental_objective"],
                 calibrator_selected_step=selected_step,
                 **{f"S{i}_percent": value for i, value in enumerate(curve)})
 
 
 def write_gains(path, rows):
-    """Report signed paired differences. Never select or change a run using test scores."""
-    full = {(r["dataset"], r["seed"]): r for r in rows
-            if r["variant"] == "full" and r["status"] == "complete"}
+    """Report signed differences for runs using the current incremental objective."""
+    eligible = [r for r in rows if r["status"] == "complete"
+                and r.get("incremental_objective") == INCREMENTAL_OBJECTIVE]
+    full = {(r["dataset"], r["seed"]): r for r in eligible if r["variant"] == "full"}
     tmp = path.with_suffix(".csv.tmp")
     with tmp.open("w", encoding="utf-8", newline="") as f:
         writer = csv.writer(f)
         writer.writerow(["dataset", "seed", "control", "AA_gain_pp", "final_acc_gain_pp",
-                         "HM_gain_pp", "PD_reduction_pp"])
-        for row in rows:
+                         "HM_gain_pp", "PD_reduction_pp", "incremental_objective"])
+        for row in eligible:
             ref = full.get((row["dataset"], row["seed"]))
-            if ref is None or row["status"] != "complete" or row["variant"] == "full":
+            if ref is None or row["variant"] == "full":
                 continue
             gains = [ref[k] - row[k] for k in ("ACC_percent", "final_acc_percent", "HM_percent")]
             writer.writerow([row["dataset"], row["seed"], row["variant"], *gains,
-                             row["PD_percentage_points"] - ref["PD_percentage_points"]])
+                             row["PD_percentage_points"] - ref["PD_percentage_points"],
+                             row["incremental_objective"]])
     tmp.replace(path)
 
 
@@ -325,10 +339,12 @@ def launch(args, variants, *, configs=None, references=None):
     args.out.mkdir(parents=True, exist_ok=False)
     save_json(args.out / "experiment_config.json",
               {"git_commit": git_head(), "datasets": {d: DATASETS[d] for d in datasets},
+               "incremental_objective": INCREMENTAL_OBJECTIVE,
                "variants": {v: variants[v] for v in args.variants},
                "reused_results": {d: r["run_dir"] for d, r in references.items()},
                "arguments": vars(args), "metrics": "all-seen-class macro Top-1 percent; PD in percentage points"})
     print(f"Results: {args.out}", flush=True)
+    print(f"Incremental objective: {INCREMENTAL_OBJECTIVE}", flush=True)
     results = {}
     with ThreadPoolExecutor(max_workers=len(datasets)) as pool:
         jobs = {pool.submit(run_dataset, args, d, configs=configs[d],

@@ -5,6 +5,10 @@ corresponding component is enabled. Each run starts from S0. Keep earlier
 results in a separate directory. The launcher explicitly enables calibration
 for Full Model.
 
+Prompt-updating variants minimize all-seen prototype-bank cross-entropy plus
+the enabled historical penalties. The runner checks this objective against
+the trainer configuration, summary and logged loss for each incremental epoch.
+
 | Variant | Global | Context | BCMPC | Incremental Prompt update | Historical penalties |
 |---|---|---|---|---|---|
 | full | yes | yes | yes | yes | yes |
@@ -32,13 +36,13 @@ still trains with classification.
 git checkout feature/prompt-test
 git pull --ff-only origin feature/prompt-test
 python run_script/prompt_ablation.py --dry-run
-python -u run_script/prompt_ablation.py --out checkpoint/prompt_ablation/v12_seed1
+python -u run_script/prompt_ablation.py --out checkpoint/prompt_ablation/v12_no_loo_seed1
 ```
 
 The output directory must be new. For a background run:
 
 ```bash
-nohup python -u run_script/prompt_ablation.py --out checkpoint/prompt_ablation/v12_seed1 > ablation_v12_seed1.log 2>&1 &
+nohup python -u run_script/prompt_ablation.py --out checkpoint/prompt_ablation/v12_no_loo_seed1 > ablation_v12_no_loo_seed1.log 2>&1 &
 ```
 
 Run a single dataset or a subset of variants if needed (use a new output
@@ -80,12 +84,13 @@ replacement. Keep the same protocol within each comparison.
 
 Output layout (default: `checkpoint/prompt_ablation/<timestamp>_seed1/`):
 
-- `experiment_config.json`: Git revision, launch arguments and variant mapping.
+- `experiment_config.json`: Git revision, incremental objective, launch arguments and variant mapping.
 - `ablation_results.csv` / `ablation_results.json`: consolidated results,
   updated as dataset workers finish. Failed runs have explicit error/status,
   no invented metrics; process exits nonzero if any run fails.
-- `full_vs_ablation.csv` at the root and under each dataset includes every
-  completed same-seed pair. AA, final accuracy and HM use Full minus control.
+- `full_vs_ablation.csv` at the root and under each dataset includes completed
+  same-seed pairs trained with the current incremental objective.
+  AA, final accuracy and HM use Full minus control.
   PD reduction uses control minus Full. All differences are in percentage
   points. Positive values favor Full. Ties and regressions are retained.
 - `<dataset>/ablation_results.csv`: incremental per-dataset results.

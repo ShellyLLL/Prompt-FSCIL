@@ -71,7 +71,7 @@ log locations, strict validation and single-dataset commands.
 ## V1.2 knowledge-guided mapping ablation
 
 Use the separate [mapping ablation runner](run_script/prompt_knowledge_ablation.py)
-to train three loss variants on each dataset and reuse the earlier Full results.
+to train three loss variants on each dataset and reuse matching Full results.
 Run from the repository root. Replace the example path with the directory
 containing the three dataset folders from the module ablation.
 
@@ -104,7 +104,8 @@ candidates require an explicit path. With no candidate only controls run.
 
 Results go to a new `checkpoint/prompt_knowledge_ablation/<timestamp>_seed<seed>/`
 directory or a new `--out` path. In addition to the usual per-session reports
-and `full_vs_ablation.csv`, `knowledge_results.csv` labels reused rows and gives
+and `full_vs_ablation.csv`, `knowledge_results.csv` records the incremental
+objective, labels reused rows and gives
 ACC (AA), HM, PD, first and last accuracy, selected calibration step and
 `mean_current_new_percent`. This last metric averages the macro accuracy of
 each session's newly introduced classes over S1 through ST, with predictions

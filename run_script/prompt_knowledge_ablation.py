@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""V1.2 mapping-loss ablations. Train three controls per dataset, never Full."""
+"""V1.2 mapping-loss ablations with prototype-bank CE and a read-only Full reference."""
 import csv
 import json
 import math
@@ -82,7 +82,7 @@ def mean_new_accuracy(row):
 
 def write_table(out):
     rows = json.loads((out / "ablation_results.json").read_text(encoding="utf-8"))
-    fields = ["dataset", "variant", "source", "seed", "status", "S0_acc_percent",
+    fields = ["dataset", "variant", "source", "seed", "status", "incremental_objective", "S0_acc_percent",
               "final_acc_percent", "ACC_percent", "HM_percent", "PD_percentage_points",
               "mean_current_new_percent", "calibrator_selected_step"]
     with (out / "knowledge_results.csv").open("w", encoding="utf-8", newline="") as handle:
